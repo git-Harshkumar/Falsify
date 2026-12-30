@@ -176,7 +176,7 @@ export default function CinematicHero({ health }: { health: Health | null }) {
     };
 
     const boot = async () => {
-      // three.js is its own chunk, fetched after first paint so the landing
+      // the canvas renderer is its own chunk, fetched after first paint so the landing
       // never waits on it
       let mod: typeof import("./scene");
       try {
