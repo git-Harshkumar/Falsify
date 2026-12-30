@@ -1,5 +1,7 @@
 import * as THREE from "three";
 import { CALLOUTS, HERO, type CalloutId } from "./data";
+import { buildStudio, STUDIO } from "./studio";
+import type { World } from "./studio";
 
 /* ------------------------------------------------------------------ timing
    One timeline, in seconds. Everything below is a pure function of t, so a
@@ -32,6 +34,7 @@ export interface FrameState {
   focus: number;   // metres, for the HUD readout
   callouts: CalloutFrame[];
   cue: number;     // 0..1 opacity of the scroll cue
+  strike: number;  // 0..1 the flash, so the DOM panel can catch it
   settled: boolean;
 }
 
@@ -54,46 +57,21 @@ const hash = (n: number) => {
 /* ------------------------------------------------------------------ camera
    Keyframed like a shot list: a slow push from the wide field to the slab. */
 const CAM: { t: number; pos: [number, number, number]; tgt: [number, number, number]; fov: number }[] = [
-  { t: 0.0,  pos: [0.0, 1.7, 16.5],  tgt: [0, 0.5, -3.0], fov: 31 },
-  { t: 5.5,  pos: [1.1, 0.85, 13.4], tgt: [0, 0.45, -1.6], fov: 31 },
-  { t: 7.5,  pos: [0.5, 1.15, 10.6], tgt: [0, 0.75, -0.4], fov: 31 },
-  { t: 9.9,  pos: [0.12, 0.32, 8.9], tgt: [0, -0.34, 0],  fov: 30.5 },
-  { t: 12.4, pos: [-0.2, 0.24, 8.9], tgt: [0, -0.52, 0],  fov: 30 },
-  { t: 16.6, pos: [-0.44, 0.36, 8.75], tgt: [0, -0.6, 0], fov: 30 },
+  { t: 0.0,  pos: [2.9, 1.55, 8.2],  tgt: [0.1, 0.85, -0.2], fov: 36 },
+  { t: 5.5,  pos: [2.5, 1.42, 7.1],  tgt: [0.1, 0.80, -0.2], fov: 35 },
+  { t: 7.5,  pos: [2.1, 1.30, 6.2],  tgt: [0.28, 0.72, -0.2], fov: 34 },
+  { t: 9.9,  pos: [1.7, 1.15, 5.3],  tgt: [0.80, 0.62, -0.2], fov: 34 },
+  { t: 12.4, pos: [1.5, 1.06, 4.9],  tgt: [0.90, 0.58, -0.2], fov: 33 },
+  { t: 16.6, pos: [1.44, 1.03, 4.75],tgt: [0.93, 0.57, -0.2], fov: 33 },
 ];
+
+/* smudges and dust, drawn once: the imperfections that stop glass looking plastic */
+
+/* a soft contact shadow: the slab has to sit in the ground, not hover */
+
 
 const FRAGMENTS = 1700;
 const SURVIVORS = 14;
-
-/* ------------------------------------------------------------------ shards */
-function shardGeometry(seed: number): THREE.BufferGeometry {
-  let s = seed;
-  const rnd = () => {
-    s = (s * 16807) % 2147483647;
-    return s / 2147483647;
-  };
-  const n = 5 + Math.floor(rnd() * 3);
-  const shape = new THREE.Shape();
-  for (let i = 0; i < n; i++) {
-    const a = (i / n) * Math.PI * 2 + (rnd() - 0.5) * 0.55;
-    const r = 0.55 + rnd() * 0.55;
-    const x = Math.cos(a) * r;
-    const y = Math.sin(a) * r * 0.9;
-    if (i === 0) shape.moveTo(x, y);
-    else shape.lineTo(x, y);
-  }
-  shape.closePath();
-  const g = new THREE.ExtrudeGeometry(shape, {
-    depth: 0.085,
-    bevelEnabled: true,
-    bevelThickness: 0.028,
-    bevelSize: 0.028,
-    bevelSegments: 1,
-    curveSegments: 1,
-  });
-  g.center();
-  return g;
-}
 
 /* ------------------------------------------------------------------ film */
 interface Fragment {
@@ -136,9 +114,7 @@ export class Film {
   private fragments: Fragment[] = [];
   private meshes: THREE.InstancedMesh[] = [];
   private slab = new THREE.Group();
-  private slabMesh!: THREE.Mesh;
-  private slabMat!: THREE.MeshPhysicalMaterial;
-  private crackMat!: THREE.ShaderMaterial;
+  private strike!: THREE.Mesh;
   private probe = new THREE.Group();
   private probeTip = new THREE.Object3D();
   private probeGlow!: THREE.Mesh;
@@ -156,6 +132,9 @@ export class Film {
   private mouseSmooth = new THREE.Vector2();
   private disposed = false;
   private lastFrame = 0;
+  private world: World | null = null;
+  private studio = false;
+  private originY = 0;
 
   constructor(canvas: HTMLCanvasElement, hooks: FilmHooks = {}) {
     this.canvas = canvas;
@@ -168,20 +147,18 @@ export class Film {
       powerPreference: "high-performance",
       stencil: false,
       depth: true,
+      // the capture harness asks for this: without it the compositor has to
+      // re-render the scene for every screenshot
+      preserveDrawingBuffer: new URLSearchParams(window.location.search).has("capture"),
     });
     this.renderer.setClearColor(0x0a0b0d, 1);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.22;
+    this.renderer.toneMappingExposure = 1.28;
 
-    this.camera = new THREE.PerspectiveCamera(32, 1, 0.1, 120);
-    this.camera.position.set(0, 1.15, 12.8);
+    this.camera = new THREE.PerspectiveCamera(32, 1, 0.08, 2000);
+    this.camera.position.set(3.4, 3.1, 17);
 
-    this.scene.environment = this.buildEnvironment();
-    this.scene.fog = new THREE.FogExp2(0x0a0b0d, 0.007);
-
-    this.buildLights();
-    this.buildFloor();
     this.buildFragments();
     this.buildSlab();
     this.buildProbe();
@@ -196,119 +173,27 @@ export class Film {
     this.matFinal = this.makeFinalMaterial();
   }
 
-  /* ---------------------------------------------------------------- setup */
-  private buildEnvironment(): THREE.Texture {
-    const env = new THREE.Scene();
-    const add = (
-      w: number, h: number,
-      pos: [number, number, number], rot: [number, number, number],
-      rgb: [number, number, number],
-    ) => {
-      const m = new THREE.Mesh(
-        new THREE.PlaneGeometry(w, h),
-        new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }),
-      );
-      m.material.color.setRGB(rgb[0], rgb[1], rgb[2], THREE.LinearSRGBColorSpace);
-      m.position.set(pos[0], pos[1], pos[2]);
-      m.rotation.set(rot[0], rot[1], rot[2]);
-      env.add(m);
-    };
-    const room = new THREE.Mesh(
-      new THREE.BoxGeometry(46, 30, 46),
-      new THREE.MeshBasicMaterial({ color: 0x05060700 as unknown as number, side: THREE.BackSide }),
-    );
-    (room.material as THREE.MeshBasicMaterial).color.setRGB(0.012, 0.014, 0.016, THREE.LinearSRGBColorSpace);
-    env.add(room);
-
-    // a long cool key strip, upper left: this is what puts a bright edge on
-    // every shard and tells you the parts are machined, not plastic
-    add(0.55, 18, [-9, 2.5, -5], [0, Math.PI / 2.2, 0], [13, 13.8, 14.6]);
-    // the single mint accent, right side and behind: the teal you see in the glass
-    add(0.3, 13, [8.5, -0.5, -4], [0, -Math.PI / 2.4, 0], [0.7, 3.4, 2.5]);
-    // soft top bounce so the upper bevels are not black
-    add(12, 12, [0, 13, 0], [Math.PI / 2, 0, 0], [0.42, 0.46, 0.52]);
-    // a dim back panel: something for the slab to refract
-    add(22, 12, [0, 0.5, -22], [0, 0, 0], [0.16, 0.19, 0.2]);
-    // low fill from camera left, barely there
-    add(0.8, 10, [-7, -3, 7], [0, Math.PI / 3, 0], [0.5, 0.55, 0.6]);
-
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    const tex = pmrem.fromScene(env, 0.015).texture;
-    pmrem.dispose();
-    env.traverse((o) => {
-      const m = o as THREE.Mesh;
-      if (m.geometry) m.geometry.dispose();
-      const mat = m.material as THREE.Material | undefined;
-      if (mat) mat.dispose();
-    });
-    return tex;
-  }
-
-  private buildLights() {
-    const key = new THREE.DirectionalLight(0xdce6f5, 2.3);
-    key.position.set(-6, 9, 7);
-    this.scene.add(key);
-
-    const mint = new THREE.DirectionalLight(0x74f2c4, 0.5);
-    mint.position.set(8, 1.5, -7);
-    this.scene.add(mint);
-
-    const rim = new THREE.DirectionalLight(0xffffff, 0.85);
-    rim.position.set(2, -4, -10);
-    this.scene.add(rim);
-  }
-
-  private buildFloor() {
-    const floor = new THREE.Mesh(
-      new THREE.PlaneGeometry(220, 220),
-      new THREE.MeshStandardMaterial({ color: 0x070809, roughness: 0.42, metalness: 0.0, envMapIntensity: 0.55 }),
-    );
-    floor.rotation.x = -Math.PI / 2;
-    floor.position.y = -5.2;
-    this.scene.add(floor);
-
-    const wall = new THREE.Mesh(
-      new THREE.PlaneGeometry(160, 90),
-      new THREE.MeshStandardMaterial({ color: 0x0c0e11, roughness: 0.92, metalness: 0, envMapIntensity: 0.5 }),
-    );
-    wall.position.set(0, 6, -30);
-    this.scene.add(wall);
-  }
-
-  private glassRim(mat: THREE.MeshPhysicalMaterial, strength: number, tint: THREE.Color) {
-    mat.onBeforeCompile = (shader) => {
-      shader.uniforms.uRim = { value: strength };
-      shader.uniforms.uRimTint = { value: tint };
-      shader.fragmentShader = shader.fragmentShader
-        .replace("void main() {", "uniform float uRim;\nuniform vec3 uRimTint;\nvoid main() {")
-        .replace(
-          "#include <opaque_fragment>",
-          `float fres = pow(1.0 - clamp(abs(dot(normalize(normal), normalize(vViewPosition))), 0.0, 1.0), 2.4);
-           totalEmissiveRadiance += uRimTint * fres * uRim;
-           #include <opaque_fragment>`,
-        );
-    };
-    mat.customProgramCacheKey = () => "glassrim" + strength.toFixed(3);
+  /* ---------------------------------------------------------------- world */
+  async load() {
+    this.studio = true;
+    this.world = await buildStudio(this.renderer, this.scene);
+    this.originY = this.world.heightAt(0, 0);
   }
 
   private buildFragments() {
-    const geos = [shardGeometry(7), shardGeometry(23), shardGeometry(91)];
-    const tints = [new THREE.Color(0x9ff2d4), new THREE.Color(0x7fe8d8), new THREE.Color(0xbdf7e6)];
-    const mats = geos.map((_, i) => {
-      const m = new THREE.MeshPhysicalMaterial({
-        color: new THREE.Color(0x24352f),
-        emissive: new THREE.Color(0x07100e),
-        emissiveIntensity: 0.8,
-        roughness: 0.075,
-        metalness: 0.15,
-        clearcoat: 1,
-        clearcoatRoughness: 0.05,
-        envMapIntensity: 3.1,
-        flatShading: false,
-      });
-      this.glassRim(m, 1.35, tints[i]);
-      return m;
-    });
+    // the candidates are points of light drifting in the beam, not objects:
+    // 1,700 specks that the search narrows to one
+    const geos = [0, 1, 2].map(() => new THREE.SphereGeometry(0.015, 8, 6));
+    const tints = [new THREE.Color(0xfff2dc), new THREE.Color(0xffe8c4), new THREE.Color(0xfff8ec)];
+    const mats = geos.map((_, i) =>
+      new THREE.MeshBasicMaterial({
+        color: tints[i],
+        transparent: true,
+        opacity: 0.75,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      }),
+    );
 
     const per = Math.ceil(FRAGMENTS / 3);
     this.meshes = geos.map((g, i) => {
@@ -323,24 +208,16 @@ export class Film {
     for (let i = 0; i < FRAGMENTS; i++) {
       const survivor = i < SURVIVORS;
       let x0: number, y0: number, z0: number;
-      if (survivor) {
-        const a = hash(i * 3.1) * Math.PI * 2;
-        const r = 1.1 + hash(i * 7.7) * 2.6;
-        x0 = Math.cos(a) * r * 1.25;
-        y0 = Math.sin(a) * r * 0.75;
-        z0 = -1.6 + hash(i * 11.3) * 3.4;
-      } else {
-        x0 = (hash(i * 1.7) * 2 - 1) * 17;
-        y0 = (hash(i * 2.9) * 2 - 1) * 10.5;
-        z0 = -26 + hash(i * 4.3) * 31;
-        // keep the stage clear: the field thins out where the slab lands
-        const r = Math.hypot(x0 * 0.62, y0, z0 * 0.34);
-        if (r < 4.6) {
-          const k = 4.6 / Math.max(r, 0.001);
-          x0 *= k;
-          y0 *= k;
-          z0 *= k;
-        }
+      // every candidate sits inside the beam: the light is what reveals them
+      {
+        const u = survivor ? 0.55 + hash(i * 3.1) * 0.42 : 0.04 + hash(i * 3.1) * 0.94;
+        const a = hash(i * 7.7) * Math.PI * 2;
+        const beamR = (STUDIO.topR + (STUDIO.botR - STUDIO.topR) * u) * 0.95;
+        const r = beamR * Math.sqrt(hash(i * 11.3)) * (survivor ? 0.55 : 0.95);
+        const p = new THREE.Vector3().lerpVectors(STUDIO.apex, STUDIO.strike, u);
+        x0 = p.x + Math.cos(a) * r;
+        y0 = p.y + (survivor ? 0 : (hash(i * 2.9) - 0.5) * 0.5);
+        z0 = p.z + Math.sin(a) * r;
       }
       const g = i % 3;
       const idx = counts[g]++;
@@ -348,7 +225,7 @@ export class Film {
         mesh: this.meshes[g],
         idx,
         x0, y0, z0,
-        s0: survivor ? 0.30 + hash(i * 5.5) * 0.16 : 0.075 + Math.pow(hash(i * 5.5), 2.5) * 0.62,
+        s0: survivor ? 0.16 + hash(i * 5.5) * 0.10 : 0.016 + Math.pow(hash(i * 5.5), 2.5) * 0.085,
         rx: hash(i * 6.1) * Math.PI,
         ry: hash(i * 8.3) * Math.PI,
         rz: hash(i * 9.7) * Math.PI,
@@ -358,9 +235,9 @@ export class Film {
         dx: (hash(i * 17.3) - 0.5) * 3.2,
         dz: (hash(i * 19.1) - 0.5) * 2.2,
         survivor,
-        tx: survivor ? (hash(i * 21.7) * 2 - 1) * 1.45 : 0,
-        ty: survivor ? (hash(i * 23.3) * 2 - 1) * 0.85 : 0,
-        tz: 0.14,
+        tx: survivor ? STUDIO.strike.x + (hash(i * 21.7) * 2 - 1) * 0.16 : 0,
+        ty: survivor ? STUDIO.strike.y + 0.03 + hash(i * 23.3) * 0.10 : 0,
+        tz: survivor ? STUDIO.strike.z + (hash(i * 25.1) * 2 - 1) * 0.16 : 0,
       };
       this.fragments.push(f);
     }
@@ -373,274 +250,63 @@ export class Film {
   }
 
   private buildSlab() {
-    this.slab.rotation.set(0.045, -0.16, 0);
-    this.slab.position.set(0, 0, 0);
+    // There is no object. The room, the beam and the strike are the subject;
+    // this group carries the flash and the fracture of light, and the anchors
+    // the DOM leader lines are projected from.
+    this.slab.position.set(STUDIO.strike.x, 0, STUDIO.strike.z);
     this.scene.add(this.slab);
 
-    const shape = new THREE.Shape();
-    const w = 3.3, h = 1.95, r = 0.055;
-    shape.moveTo(-w / 2 + r, -h / 2);
-    shape.lineTo(w / 2 - r, -h / 2);
-    shape.quadraticCurveTo(w / 2, -h / 2, w / 2, -h / 2 + r);
-    shape.lineTo(w / 2, h / 2 - r);
-    shape.quadraticCurveTo(w / 2, h / 2, w / 2 - r, h / 2);
-    shape.lineTo(-w / 2 + r, h / 2);
-    shape.quadraticCurveTo(-w / 2, h / 2, -w / 2, h / 2 - r);
-    shape.lineTo(-w / 2, -h / 2 + r);
-    shape.quadraticCurveTo(-w / 2, -h / 2, -w / 2 + r, -h / 2);
-    const geo = new THREE.ExtrudeGeometry(shape, {
-      depth: 0.14,
-      bevelEnabled: true,
-      bevelThickness: 0.01,
-      bevelSize: 0.01,
-      bevelSegments: 1,
-      curveSegments: 4,
-    });
-    geo.center();
 
-    this.slabMat = new THREE.MeshPhysicalMaterial({
-      color: new THREE.Color(0xffffff),
-      roughness: 0.03,
-      metalness: 0,
-      transmission: 1,
-      thickness: 0.18,
-      ior: 1.52,
-      attenuationColor: new THREE.Color(0xbfeee0),
-      attenuationDistance: 9,
-      clearcoat: 1,
-      clearcoatRoughness: 0.02,
-      specularIntensity: 1,
-      envMapIntensity: 2.0,
-      transparent: true,
-      opacity: 0,
-    });
-    this.slabMesh = new THREE.Mesh(geo, this.slabMat);
-    this.slab.add(this.slabMesh);
 
-    // a machined edge: the form has to read even where the glass is clear
-    const edge = new THREE.LineSegments(
-      new THREE.EdgesGeometry(geo, 24),
-      new THREE.LineBasicMaterial({ color: 0xa9f2dc, transparent: true, opacity: 0.0 }),
+    // the strike itself
+    this.strike = new THREE.Mesh(
+      new THREE.SphereGeometry(0.075, 24, 18),
+      new THREE.MeshBasicMaterial({ color: 0xfff4e2, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, opacity: 0 }),
     );
-    edge.name = "edge";
-    this.slab.add(edge);
+    this.strike.position.y = 0.03;
+    this.strike.name = "strike";
+    this.slab.add(this.strike);
 
-    // the code, etched into the slab as a faint glowing layer
-    const tex = this.codeTexture();
-    const etch = new THREE.Mesh(
-      new THREE.PlaneGeometry(3.34, 1.92),
-      new THREE.MeshBasicMaterial({
-        map: tex,
-        transparent: true,
-        depthWrite: false,
-        depthTest: false,
-        opacity: 0,
-      }),
-    );
-    etch.position.z = 0.076;
-    etch.renderOrder = 6;
-    etch.name = "etch";
-    this.slab.add(etch);
 
-    // the hairline
-    const { geo: crackGeo, length } = this.crackGeometry();
-    this.crackMat = new THREE.ShaderMaterial({
-      uniforms: {
-        uProgress: { value: 0 },
-        uLength: { value: length },
-        uColor: { value: new THREE.Color(0xffffff) },
-        uHot: { value: new THREE.Color(0xc9f75d) },
-      },
-      vertexShader: `
-        attribute float arc;
-        attribute float across;
-        varying float vArc; varying float vAcross;
-        void main(){
-          vArc = arc; vAcross = across;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-        }`,
-      fragmentShader: `
-        uniform float uProgress; uniform float uLength;
-        uniform vec3 uColor; uniform vec3 uHot;
-        varying float vArc; varying float vAcross;
-        void main(){
-          float head = uProgress * uLength;
-          float d = head - vArc;
-          float drawn = smoothstep(-0.015, 0.05, d);
-          if (drawn <= 0.001) discard;
-          float edge = 1.0 - smoothstep(0.2, 0.62, abs(vAcross - 0.5) * 2.0);
-          float hot = exp(-max(d, 0.0) * 9.0);
-          vec3 col = mix(uColor, uHot, hot);
-          float a = drawn * edge * (0.85 + hot * 0.15);
-          gl_FragColor = vec4(col, a);
-        }`,
-      transparent: true,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    });
-    const crack = new THREE.Mesh(crackGeo, this.crackMat);
-    crack.position.z = 0.08;
-    this.slab.add(crack);
-
-    // anchors, in slab space
-    const mk = (id: CalloutId, x: number, y: number, z = 0.09) => {
+    // anchors: points in the room for the DOM callouts to hang from
+    const mk = (id: CalloutId, x: number, y: number, z: number) => {
       const o = new THREE.Object3D();
       o.position.set(x, y, z);
-      this.slab.add(o);
+      this.scene.add(o);
       this.anchors.set(id, o);
     };
-    mk("input", -1.62, 0.86);
-    mk("diff", 0.5, 0.12, 0.1);
-    mk("expected", 1.72, 0.7);
-    mk("verdict", -1.2, -0.86);
-    const probeAnchor = new THREE.Object3D();
-    this.probeTip.add(probeAnchor);
-    this.anchors.set("minimised", probeAnchor);
-
-    this.slab.visible = false;
-    (this.slab.children.find((c) => c.name === "etch") as THREE.Mesh).visible = false;
-  }
-
-  private crackGeometry(): { geo: THREE.BufferGeometry; length: number } {
-    const pts: THREE.Vector2[] = [];
-    const n = 11;
-    let x = -1.55, y = 0.92;
-    const ex = 1.32, ey = -0.88;
-    for (let i = 0; i <= n; i++) {
-      const u = i / n;
-      const px = lerp(x, ex, u);
-      const py = lerp(y, ey, u);
-      const jitter = i === 0 || i === n ? 0 : (hash(i * 3.7) - 0.5) * 0.16;
-      const nx = -(ey - y), ny = ex - x;
-      const len = Math.hypot(nx, ny);
-      pts.push(new THREE.Vector2(px + (nx / len) * jitter, py + (ny / len) * jitter));
-    }
-    const positions: number[] = [];
-    const arcs: number[] = [];
-    const across: number[] = [];
-    let arc = 0;
-    const width = 0.0075;
-    for (let i = 0; i < pts.length; i++) {
-      const p = pts[i];
-      const prev = pts[Math.max(0, i - 1)];
-      const next = pts[Math.min(pts.length - 1, i + 1)];
-      const tx = next.x - prev.x, ty = next.y - prev.y;
-      const tl = Math.hypot(tx, ty) || 1;
-      const nx = -ty / tl, ny = tx / tl;
-      if (i > 0) arc += p.distanceTo(pts[i - 1]);
-      const w = width * (1 - 0.45 * (i / pts.length));
-      positions.push(p.x + nx * w, p.y + ny * w, 0);
-      positions.push(p.x - nx * w, p.y - ny * w, 0);
-      arcs.push(arc, arc);
-      across.push(0, 1);
-    }
-    const idx: number[] = [];
-    for (let i = 0; i < pts.length - 1; i++) {
-      const a = i * 2;
-      idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
-    }
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
-    geo.setAttribute("arc", new THREE.Float32BufferAttribute(arcs, 1));
-    geo.setAttribute("across", new THREE.Float32BufferAttribute(across, 1));
-    geo.setIndex(idx);
-    return { geo, length: arc };
-  }
-
-  private codeTexture(): THREE.Texture {
-    const c = document.createElement("canvas");
-    c.width = 1024;
-    c.height = 588;
-    const g = c.getContext("2d")!;
-    g.clearRect(0, 0, c.width, c.height);
-    const lines = [
-      "class Solution {",
-      "  string kthDistinct(vector<string>& a, int k) {",
-      "    map<string,int> c;",
-      "    for (auto& s : a) c[s]++;",
-      "    for (auto& s : a)",
-      "      if (c[s] == 1 && --k == 0) return s;",
-      '    return "";',
-      "  }",
-      "};",
-    ];
-    g.font = "500 34px ui-monospace, Menlo, Consolas, monospace";
-    g.textBaseline = "top";
-    const pad = 44;
-    lines.forEach((line, i) => {
-      const y = pad + i * 58;
-      g.fillStyle = i === 5 ? "rgba(201,247,93,0.95)" : "rgba(214,250,240,0.66)";
-      g.fillText(line, pad, y);
-    });
-    g.fillStyle = "rgba(140,200,180,0.35)";
-    g.font = "500 22px ui-monospace, Menlo, Consolas, monospace";
-    g.fillText("// no main() in the file - wrapper generated", pad, c.height - 62);
-    const tex = new THREE.CanvasTexture(c);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    tex.anisotropy = 4;
-    tex.needsUpdate = true;
-    return tex;
+    mk("input", -1.05, 0.30, 0.15);
+    mk("diff", -0.15, 0.10, 0.55);
+    mk("expected", 1.15, 0.42, -0.10);
+    mk("minimised", 0.55, 1.25, -0.55);
+    mk("verdict", -0.85, 1.05, -0.45);
   }
 
   private buildProbe() {
-    const metal = new THREE.MeshStandardMaterial({
-      color: 0x161a1e,
-      roughness: 0.28,
-      metalness: 0.92,
-      envMapIntensity: 1.1,
-    });
-    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 13, 24), metal);
-    shaft.position.y = 6.5;
-    this.probe.add(shaft);
-
-    const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.085, 0.34, 28), metal);
-    collar.position.y = 0.22;
-    this.probe.add(collar);
-
-    const tip = new THREE.Mesh(new THREE.ConeGeometry(0.055, 0.3, 24), metal);
-    tip.position.y = -0.05;
-    tip.rotation.x = Math.PI;
-    this.probe.add(tip);
-
-    this.probeGlow = new THREE.Mesh(
-      new THREE.SphereGeometry(0.032, 16, 12),
+    // no hardware in frame. The striker is the last candidate: a point of
+    // light that arrives, touches the glass and goes out.
+    const glow = new THREE.Mesh(
+      new THREE.SphereGeometry(0.022, 20, 14),
       new THREE.MeshBasicMaterial({ color: 0xc9f75d }),
     );
-    this.probeGlow.position.y = -0.19;
-    this.probe.add(this.probeGlow);
+    glow.position.y = -0.0;
+    this.probeGlow = glow;
+    this.probe.add(glow);
 
-    const band = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.038, 0.038, 0.03, 20),
-      new THREE.MeshBasicMaterial({ color: 0x8ef2cc }),
+    const halo = new THREE.Mesh(
+      new THREE.SphereGeometry(0.07, 20, 14),
+      new THREE.MeshBasicMaterial({ color: 0xc9f75d, transparent: true, opacity: 0.18, blending: THREE.AdditiveBlending, depthWrite: false }),
     );
-    band.position.y = 1.1;
-    this.probe.add(band);
+    halo.position.y = -0.0;
+    this.probe.add(halo);
+    (this.probe as THREE.Group & { halo?: THREE.Mesh }).halo = halo;
 
-    this.probeTip.position.y = -0.2;
+    this.probeTip.position.y = -0.02;
     this.probe.add(this.probeTip);
-
-    this.probe.position.set(0, 13, 0.1);
+    this.probe.position.copy(STUDIO.apex);
     this.scene.add(this.probe);
-
-    for (let i = 0; i < 2; i++) {
-      const ring = new THREE.Mesh(
-        new THREE.RingGeometry(0.4, 0.404, 96),
-        new THREE.MeshBasicMaterial({
-          color: 0x9ff2d4,
-          transparent: true,
-          opacity: 0,
-          side: THREE.DoubleSide,
-          depthWrite: false,
-        }),
-      );
-      ring.rotation.x = -Math.PI / 2;
-      ring.position.set(0, 0.1, 0);
-      this.rings.push(ring);
-      this.scene.add(ring);
-    }
   }
 
-  /* ---------------------------------------------------------------- post */
   private quadVertex = `varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`;
 
   private makeDofMaterial() {
@@ -652,7 +318,7 @@ export class Film {
         uNear: { value: 0.1 },
         uFar: { value: 120 },
         uFocus: { value: 10 },
-        uAperture: { value: 1.05 },
+        uAperture: { value: 0.55 },
         uMaxBlur: { value: 9 },
       },
       vertexShader: this.quadVertex,
@@ -739,13 +405,21 @@ export class Film {
         tBloom: { value: null },
         uTexel: { value: new THREE.Vector2() },
         uTime: { value: 0 },
-        uGrain: { value: 0.016 },
+        uGrain: { value: 0.009 },
         uFocus: { value: 10 },
-        uAperture: { value: 1.05 },
+        uAperture: { value: 0.55 },
         uNear: { value: 0.1 },
         uFar: { value: 120 },
         tDepth: { value: null },
         uExposure: { value: 1.0 },
+        uInvViewProj: { value: new THREE.Matrix4() },
+        uCamPos: { value: new THREE.Vector3() },
+        uSunDir: { value: STUDIO.keyDir.clone() },
+        uHorizon: { value: new THREE.Color(0xe9a267) },
+        uZenith: { value: new THREE.Color(0x35507a) },
+        uFogDensity: { value: 0.0055 },
+        uFogHeight: { value: 6.5 },
+        uFogMix: { value: 0.0 },
       },
       vertexShader: this.quadVertex,
       fragmentShader: `
@@ -753,6 +427,8 @@ export class Film {
         uniform sampler2D tScene; uniform sampler2D tDof; uniform sampler2D tBloom; uniform sampler2D tDepth;
         uniform vec2 uTexel; uniform float uTime; uniform float uGrain;
         uniform float uNear; uniform float uFar; uniform float uFocus; uniform float uAperture;
+        uniform mat4 uInvViewProj; uniform vec3 uCamPos; uniform vec3 uSunDir;
+        uniform vec3 uHorizon; uniform vec3 uZenith; uniform float uFogDensity; uniform float uFogHeight; uniform float uFogMix;
         varying vec2 vUv;
         float viewZ(vec2 uv){
           float d = texture2D(tDepth, uv).x;
@@ -765,7 +441,23 @@ export class Film {
           float z = viewZ(vUv);
           float c = clamp(abs(z - uFocus) / max(uFocus, 0.001) * uAperture, 0.0, 1.0);
           vec3 col = mix(sharp, soft, smoothstep(0.12, 0.62, c));
-          col += texture2D(tBloom, vUv).rgb * 0.4;
+          col += texture2D(tBloom, vUv).rgb * 0.42;
+
+          // aerial perspective: height fog plus a tint that pulls the far
+          // ridges toward the sky, so distance reads as distance
+          float rawDepth = texture2D(tDepth, vUv).x;
+          if (rawDepth < 0.9995) {
+            vec4 clip = vec4(vUv * 2.0 - 1.0, rawDepth * 2.0 - 1.0, 1.0);
+            vec4 wp = uInvViewProj * clip;
+            wp /= wp.w;
+            float dist = length(wp.xyz - uCamPos);
+            float hf = exp(-max(wp.y - 1.0, 0.0) / uFogHeight);
+            float f = (1.0 - exp(-max(dist - 9.0, 0.0) * uFogDensity * (0.30 + 0.70 * hf))) * uFogMix;
+            vec3 vdir = normalize(wp.xyz - uCamPos);
+            vec3 fc = mix(uHorizon, uZenith, 0.42);
+            fc += vec3(1.0, 0.66, 0.34) * pow(max(dot(vdir, normalize(uSunDir)), 0.0), 7.0) * 0.55;
+            col = mix(col, fc, clamp(f, 0.0, 0.82));
+          }
           float n = fract(sin(dot(vUv * 1024.0 + uTime * 60.0, vec2(12.9898, 78.233))) * 43758.5453);
           col += (n - 0.5) * uGrain;
           gl_FragColor = vec4(col, 1.0);
@@ -807,6 +499,7 @@ export class Film {
       focus: 0,
       callouts,
       cue: smooth(T.settle + 0.2, T.settle + 0.8, t),
+      strike: Math.exp(-Math.pow((t - T.crack) * 1.9, 2)),
       settled: t >= T.settle,
     };
   }
@@ -821,8 +514,14 @@ export class Film {
     const u = a === b ? 0 : easeInOut((t - a.t) / (b.t - a.t));
 
     const pos = new THREE.Vector3(lerp(a.pos[0], b.pos[0], u), lerp(a.pos[1], b.pos[1], u), lerp(a.pos[2], b.pos[2], u));
-    const tgt = new THREE.Vector3(lerp(a.tgt[0], b.tgt[0], u), lerp(a.tgt[1], b.tgt[1], u), lerp(a.tgt[2], b.tgt[2], u));
+    const tgt = new THREE.Vector3(lerp(a.tgt[0], b.tgt[0], u), lerp(a.tgt[1], b.tgt[1], u) + this.originY, lerp(a.tgt[2], b.tgt[2], u));
     const fov = lerp(a.fov, b.fov, u);
+
+    if (this.studio) {
+      // macro: a longer lens, closer, and the set falls away behind the slab
+      pos.sub(tgt).multiplyScalar(0.58).add(tgt);
+      this.camera.fov = fov * 0.66;
+    }
 
     // narrow screens: pull back along the view axis so the slab still fits
     const aspect = this.w / Math.max(this.h, 1);
@@ -833,8 +532,8 @@ export class Film {
 
     // a breath of handheld, plus mouse parallax after the film ends
     const drift = 0.012 * Math.sin(t * 0.7) + 0.008 * Math.sin(t * 1.31 + 1.7);
-    pos.x += drift + this.mouseSmooth.x * 0.5;
-    pos.y += drift * 0.7 + this.mouseSmooth.y * 0.32;
+    pos.x += drift + this.mouseSmooth.x * 0.6;
+    pos.y += drift * 0.7 + this.mouseSmooth.y * 0.36 + this.originY;
 
     this.camera.fov = fov;
     this.camera.position.copy(pos);
@@ -903,7 +602,7 @@ export class Film {
   private updateStage(t: number) {
     // probe
     const inU = easeInOut(smooth(T.probeIn, T.touch, t));
-    this.probe.position.y = lerp(13.2, 1.62, inU);
+    this.probe.position.lerpVectors(STUDIO.apex, STUDIO.strike, inU);
     const glowI = smooth(T.probeIn, T.touch - 0.4, t) * (1 - 0.45 * smooth(T.settle, T.end, t));
     (this.probeGlow.material as THREE.MeshBasicMaterial).color.setRGB(0.79 * glowI, 0.97 * glowI, 0.36 * glowI);
 
@@ -921,30 +620,17 @@ export class Film {
       }
     });
 
-    // slab
-    const slabU = smooth(T.slab, T.slab + 0.85, t);
-    this.slab.visible = slabU > 0.001;
-    if (this.slab.visible) {
-      const sy = 0.06 + easeOut(slabU) * 0.94;
-      this.slab.scale.set(0.92 + 0.08 * easeOut(slabU), sy, 1);
-      this.slabMat.opacity = Math.min(1, slabU * 1.6);
-      const flash = Math.exp(-Math.pow((t - T.slab - 0.5) * 3.2, 2));
-      this.slabMat.emissive = new THREE.Color(0x1d8f74);
-      this.slabMat.emissiveIntensity = 0.02 + flash * 0.22;
-      const etch = this.slab.children.find((c) => c.name === "etch") as THREE.Mesh | undefined;
-      if (etch) {
-        etch.visible = slabU > 0.3;
-        (etch.material as THREE.MeshBasicMaterial).opacity = smooth(0.3, 1, slabU) * 0.92;
-      }
-      const edge = this.slab.children.find((c) => c.name === "edge") as THREE.LineSegments | undefined;
-      if (edge) {
-        (edge.material as THREE.LineBasicMaterial).opacity = smooth(0.15, 0.9, slabU) * 0.5;
-      }
-    }
+    // the strike: the room flashes once, then the fracture carries the light
+    const hit = Math.exp(-Math.pow((t - T.crack) * 1.9, 2));
+    const after = smooth(T.crack, T.crack + 0.35, t);
+    const m = this.strike.material as THREE.MeshBasicMaterial;
+    m.opacity = clamp01(hit * 1.0 + after * 0.12);
+    this.strike.scale.setScalar(0.45 + hit * 2.6);
+    const halo = this.anchors.get("minimised");
+    void halo;
 
     // crack
-    const crackU = clamp01((t - T.crack) / 0.95);
-    this.crackMat.uniforms.uProgress.value = easeOut(crackU) * 1.02;
+
   }
 
   private projectAnchors(state: FrameState) {
@@ -991,7 +677,8 @@ export class Film {
     this.matDof.uniforms.tColor.value = this.rtScene.texture;
     this.matDof.uniforms.tDepth.value = this.rtScene.depthTexture;
     this.matDof.uniforms.uTexel.value.set(2 / bw, 2 / bh);
-    this.matDof.uniforms.uMaxBlur.value = 9 * this.dpr;
+    this.matDof.uniforms.uMaxBlur.value = 4.5 * this.dpr;
+    if (this.studio) this.matDof.uniforms.uAperture.value = 2.4;
 
     this.matBright.uniforms.tColor.value = this.rtScene.texture;
     this.matBlur.uniforms.uTexel.value.set(1 / (bw / 4), 1 / (bh / 4));
@@ -1018,7 +705,10 @@ export class Film {
     const { pos, tgt } = this.applyCamera(t);
 
     // focus: the slab at the end, the middle of the field at the start
-    const focusPoint = new THREE.Vector3(0, lerp(0.4, 0.18, smooth(2, T.slab, t)), lerp(-2.0, 0, smooth(2, T.slab, t)));
+    const rack = smooth(T.callouts, T.callouts + 1.4, t);
+    const focusPoint = this.studio
+      ? new THREE.Vector3(lerp(0.35, STUDIO.strike.x, rack), this.originY + lerp(0.95, 0.12, rack), lerp(0.35, STUDIO.strike.z, rack))
+      : new THREE.Vector3(0, this.originY + lerp(2.2, 1.35, smooth(2, T.slab, t)), lerp(-3.0, 0, smooth(2, T.slab, t)));
     const focusDist = pos.distanceTo(focusPoint);
     const near = 0.1, far = 120;
     this.matDof.uniforms.uFocus.value = focusDist;
@@ -1028,6 +718,11 @@ export class Film {
     this.matFinal.uniforms.uNear.value = near;
     this.matFinal.uniforms.uFar.value = far;
     this.matFinal.uniforms.uTime.value = t;
+
+    const vp = new THREE.Matrix4().multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse);
+    this.matFinal.uniforms.uInvViewProj.value.copy(vp).invert();
+    this.matFinal.uniforms.uCamPos.value.copy(this.camera.position);
+    this.world?.update(t);
 
     this.renderer.setRenderTarget(this.rtScene);
     this.renderer.clear();
@@ -1098,6 +793,7 @@ export class Film {
     this.disposed = true;
     this.pause();
     this.disposeTargets();
+    this.world?.dispose();
     this.scene.traverse((o) => {
       const m = o as THREE.Mesh;
       if (m.geometry) m.geometry.dispose();

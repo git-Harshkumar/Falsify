@@ -101,7 +101,7 @@
   position: absolute;
   min-width: 138px;
   padding: 7px 10px 8px;
-  background: rgba(10, 11, 13, 0.74);
+  background: rgba(10, 11, 13, 0.86);
   border: 1px solid #2a3038;
   border-radius: 4px;
   display: flex;
@@ -113,7 +113,6 @@
   letter-spacing: 0.14em;
   text-transform: uppercase;
   color: #6c7581;
-  backdrop-filter: blur(3px);
   will-change: transform, opacity;
 }
 .cin-panel-bracket { position: absolute; width: 5px; height: 5px; border: 1px solid #454e59; }
@@ -265,7 +264,116 @@
   .cin-cue { display: none; }
 }
 
+@media (max-height: 840px) {
+  .cin-lede { display: none; }
+  .cin-title h1 { font-size: clamp(26px, 2.6vw, 36px); }
+  .cin-facts.facts { margin-top: 14px; }
+}
+@media (max-height: 740px) {
+  .cin-facts.facts { display: none; }
+  .cin-title { bottom: 34px; }
+  .cin-kicker { margin-bottom: 8px; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .cin-canvas, .cin-poster, .cin-title > * { transition: none; }
   .cin-cue-line::after { animation: none; opacity: 0; }
+}
+
+/* ------------------------------------------------------- information layer
+   The code panel is DOM, like every number on this screen. */
+.cin-code {
+  --strike: 0;
+  position: absolute;
+  right: 40px;
+  bottom: 56px;
+  width: 430px;
+  border: 1px solid rgba(255, 226, 194, calc(0.055 + var(--strike) * 0.62));
+  background: rgba(9, 10, 12, 0.88);
+  box-shadow:
+    0 0 calc(var(--strike) * 46px) rgba(255, 206, 158, calc(var(--strike) * 0.30)),
+    inset 0 0 calc(var(--strike) * 30px) rgba(255, 210, 164, calc(var(--strike) * 0.14));
+  font-family: var(--mono, ui-monospace, Menlo, Consolas, monospace);
+  font-size: 11.5px;
+  line-height: 1.78;
+  overflow: hidden;
+  pointer-events: none;
+}
+.cin-code-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 8px 12px;
+  border-bottom: 1px solid #16191e;
+  font-size: 10px;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: #6c7581;
+}
+.cin-code-tag { color: #8ef2cc; }
+.cin-code-body { padding: 11px 10px 13px 12px; overflow: hidden; }
+.cin-code .ln { display: flex; gap: 11px; white-space: pre; color: #d8dee6; }
+.cin-code .ln b {
+  width: 15px;
+  flex: none;
+  text-align: right;
+  font-weight: 400;
+  color: #3d444d;
+}
+.cin-code .ln.hit {
+  border-left: 3px solid #e0574a;
+  margin-left: -15px;
+  padding-left: 12px;
+  background: rgba(224, 87, 74, calc(0.12 + var(--strike) * 0.2));
+  color: #fff;
+}
+.cin-kw { color: #8ef2cc; }
+.cin-ty { color: #9fb4c4; }
+.cin-fn { color: #edeef0; }
+.cin-id { color: #d8dee6; }
+.cin-pu { color: #5b6470; }
+.cin-li { color: #e0b98a; }
+
+.cin-readout { display: none; }
+
+@media (max-width: 900px) {
+  /* a phone gets the numbers as text, stacked, and the code below them */
+  .cin-hero { height: calc(100vh - 52px); min-height: 620px; }
+  .cin-title { top: 172px; bottom: auto; left: 22px; right: 22px; }
+  .cin-lede { display: none; }
+  .cin-facts.facts { display: none; }
+  .cin-rail { display: none; }
+  .cin-title h1 { font-size: clamp(25px, 7vw, 32px); margin-bottom: 12px; }
+  .cta-row { gap: 8px; }
+  .cin-counter .cin-phase { display: none; }
+  .cin-readout {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 9px 16px;
+    margin: 16px 0 0;
+    font-family: var(--mono, ui-monospace, Menlo, Consolas, monospace);
+  }
+  .cin-readout > div { border-top: 1px solid #1d2128; padding-top: 5px; }
+  .cin-readout .k {
+    font-size: 8px;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: #6c7581;
+  }
+  .cin-readout .v { font-size: 12.5px; color: #edeef0; margin-top: 2px; }
+  .cin-readout .v.ok { color: #c9f75d; }
+  .cin-readout .v.fail { color: #ff6b6b; }
+  .cin-code {
+    left: 22px;
+    right: 22px;
+    bottom: 12px;
+    width: auto;
+  }
+  /* the phone keeps the signature and the line that fails */
+  .cin-code .ln:nth-child(3),
+  .cin-code .ln:nth-child(4),
+  .cin-code .ln:nth-child(5),
+  .cin-code .ln:nth-child(n + 7) { display: none; }
+  .cin-code-body { padding: 7px 8px 8px 10px; }
+  .cin-code { font-size: 10px; line-height: 1.6; }
 }

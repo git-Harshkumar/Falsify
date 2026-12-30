@@ -15,6 +15,63 @@ const STATIC_ANCHORS: Record<CalloutId, [number, number]> = {
   verdict: [0.435, 0.635],
 };
 
+
+/* The information layer is DOM, not pixels in the glass: real text stays sharp
+   at any DPR, is selectable, and survives the phone. The code panel carries the
+   same weight as the shard does in the 3D. */
+const CODE: { n: number; hit?: boolean; parts: [string, string][] }[] = [
+  { n: 1, parts: [["class ", "kw"], ["Solution", "ty"], [" {", "pu"]] },
+  {
+    n: 2,
+    parts: [["  string ", "ty"], ["kthDistinct", "fn"], ["(", "pu"], ["vector<string>& ", "ty"], ["a", "id"], [", ", "pu"], ["int ", "ty"], ["k", "id"], [") {", "pu"]],
+  },
+  { n: 3, parts: [["    map<string,int> ", "ty"], ["c", "id"], [";", "pu"]] },
+  { n: 4, parts: [["    for ", "kw"], ["(", "pu"], ["auto", "kw"], ["& ", "pu"], ["s", "id"], [" : ", "pu"], ["a", "id"], [") ", "pu"], ["c", "id"], ["[", "pu"], ["s", "id"], ["]++;", "pu"]] },
+  { n: 5, parts: [["    for ", "kw"], ["(", "pu"], ["auto", "kw"], ["& ", "pu"], ["s", "id"], [" : ", "pu"], ["a", "id"], [")", "pu"]] },
+  {
+    n: 6,
+    hit: true,
+    parts: [["      if ", "kw"], ["(", "pu"], ["c", "id"], ["[", "pu"], ["s", "id"], ["] == ", "pu"], ["1", "li"], [" && ", "pu"], ["--k == ", "pu"], ["0", "li"], [") ", "pu"], ["return ", "kw"], ["s", "id"], [";", "pu"]],
+  },
+  { n: 7, parts: [["    return ", "kw"], ['""', "li"], [";", "pu"]] },
+  { n: 8, parts: [["  }", "pu"]] },
+  { n: 9, parts: [["};", "pu"]] },
+];
+
+function CodePanel({ codeRef }: { codeRef: { current: HTMLDivElement | null } }) {
+  return (
+    <div className="cin-code" aria-hidden="true" ref={codeRef}>
+      <div className="cin-code-head">
+        <span>solution.cpp</span>
+        <span className="cin-code-tag">c++</span>
+      </div>
+      <div className="cin-code-body">
+        {CODE.map((l) => (
+          <div key={l.n} className={`ln${l.hit ? " hit" : ""}`}>
+            <b>{l.n}</b>
+            <span>
+              {l.parts.map(([txt, cls], i) => (
+                <span key={i} className={`cin-${cls}`}>
+                  {txt}
+                </span>
+              ))}
+            </span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+const READOUT: { k: string; v: string; tone?: "ok" | "fail" }[] = [
+  { k: "smallest input", v: HERO.input, tone: "ok" },
+  { k: "expected", v: HERO.expected, tone: "ok" },
+  { k: "got", v: HERO.got, tone: "fail" },
+  { k: "first difference", v: `character ${HERO.firstDiff}` },
+  { k: "minimised", v: `${HERO.tokensBefore} → ${HERO.tokensAfter} tokens`, tone: "ok" },
+  { k: "verdict", v: HERO.verdict, tone: "fail" },
+];
+
 export default function CinematicHero({ health }: { health: Health | null }) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -22,6 +79,7 @@ export default function CinematicHero({ health }: { health: Health | null }) {
   const phaseRef = useRef<HTMLSpanElement | null>(null);
   const dotRef = useRef<HTMLSpanElement | null>(null);
   const focusRef = useRef<HTMLSpanElement | null>(null);
+  const codeRef = useRef<HTMLDivElement | null>(null);
   const panelRefs = useRef<Partial<Record<CalloutId, HTMLDivElement | null>>>({});
   const pathRefs = useRef<Partial<Record<CalloutId, SVGPathElement | null>>>({});
   const tickRefs = useRef<Partial<Record<CalloutId, SVGRectElement | null>>>({});
@@ -93,6 +151,7 @@ export default function CinematicHero({ health }: { health: Health | null }) {
       }
       if (titleRef.current) titleRef.current.dataset.on = s.t > 13.15 ? "1" : "0";
       if (cueRef.current) cueRef.current.style.opacity = s.cue.toFixed(3);
+      if (codeRef.current) codeRef.current.style.setProperty("--strike", s.strike.toFixed(3));
     };
 
     const showStatic = () => {
@@ -138,6 +197,15 @@ export default function CinematicHero({ health }: { health: Health | null }) {
         return;
       }
       film = f;
+      try {
+        await f.load();
+      } catch (err) {
+        console.error("hero: world failed", err);
+        showStatic();
+        f.dispose();
+        return;
+      }
+      if (cancelled) return;
       (window as unknown as { __falsifyHero?: Film }).__falsifyHero = f;
       measurePanels();
       if (reduced) {
@@ -341,6 +409,15 @@ export default function CinematicHero({ health }: { health: Health | null }) {
             Run the example that failed
           </button>
         </div>
+        <div className="cin-readout">
+          {READOUT.map((r) => (
+            <div key={r.k}>
+              <div className="k">{r.k}</div>
+              <div className={`v${r.tone ? " " + r.tone : ""}`}>{r.v}</div>
+            </div>
+          ))}
+        </div>
+
         <div className="facts cin-facts">
           <div className="fact">
             <div className="n">8</div>
@@ -362,6 +439,8 @@ export default function CinematicHero({ health }: { health: Health | null }) {
           </div>
         </div>
       </div>
+
+      <CodePanel codeRef={codeRef} />
 
       <div className="cin-cue" ref={cueRef}>
         <span>scroll</span>
