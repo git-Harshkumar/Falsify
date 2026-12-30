@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import type { Example, Health } from "../types";
 import { api } from "../api";
 import { navigate } from "../App";
-import CandidateField from "./hero/CandidateField";
+import CinematicHero from "./cinematic/Hero";
 import Reveal from "./Reveal";
 import DiffIO from "./DiffIO";
 import { KindBadge } from "./parts";
@@ -10,16 +10,6 @@ import { readEvents, useRunner } from "../hooks/useRunner";
 
 // This is the real output of the CLI on solutions/kth_distinct_class_only.cpp,
 // a real LeetCode submission: class only, no main, nothing added by hand.
-const PROOF = {
-  verdict: "WRONG ANSWER",
-  kind: "wrong_answer",
-  found: "random_tiny, seed 1",
-  minimised: "6 tokens -> 4 tokens in 12 oracle-checked evaluations",
-  input: "2 1 qszd tioc",
-  expected: "qszd",
-  got: "tioc",
-  wrapper: "no main() in the file - generated a wrapper around Solution::kthDistinct",
-};
 
 const VERSUS: { label: string; leetcode: string; here: string }[] = [
   {
@@ -195,96 +185,9 @@ function TryPanel({ health }: { health: Health | null }) {
 
 export default function Landing({ health }: { health: Health | null }) {
   return (
-    <div className="landing">
-      <section className="hero">
-        <div className="hero-copy">
-          <Reveal>
-            <div className="eyebrow">counterexample finder</div>
-          </Reveal>
-          <Reveal delay={60}>
-            <h1>
-              Find the input
-              <br />
-              that breaks
-              <br />
-              the <em>solution</em>.
-            </h1>
-          </Reveal>
-          <Reveal delay={120}>
-            <p className="lede">
-              Paste the class you submitted. The tool derives a search plan from the problem's
-              limits, hunts for a test it fails, then <b>minimises</b> that test until nothing
-              smaller still fails. Every test is checked against a brute-force oracle, so the
-              accusation comes with proof.
-            </p>
-          </Reveal>
-          <Reveal delay={180}>
-            <div className="cta-row">
-              <button className="btn primary" onClick={() => navigate("/workbench")}>
-                Open the workbench
-              </button>
-              <button
-                className="btn"
-                onClick={() => navigate("/workbench?problem=kth_distinct&example=wrong&run=1")}
-              >
-                Run the example that failed
-              </button>
-            </div>
-          </Reveal>
-          <Reveal delay={240}>
-            <div className="facts">
-              <div className="fact">
-                <div className="n">8</div>
-                <div className="k">shapes in the default plan</div>
-              </div>
-              <div className="fact">
-                <div className="n">6 &rarr; 4</div>
-                <div className="k">tokens after minimising</div>
-              </div>
-              <div className="fact">
-                <div className="n">2</div>
-                <div className="k">languages: C++ and Python</div>
-              </div>
-              <div className="fact">
-                <div className="n">
-                  {health?.execution.ready ? (health.execution.jail ? "jailed" : "no jail") : "off"}
-                </div>
-                <div className="k">submission sandbox</div>
-              </div>
-            </div>
-          </Reveal>
-        </div>
-
-        <Reveal delay={140} className="hero-proof">
-          <div className="proof" aria-label="a real result">
-            <div className="proof-head">
-              <span>real run &middot; Kth Distinct String in an Array</span>
-              <span className="mono">kth_distinct</span>
-            </div>
-
-            <CandidateField input={PROOF.input} />
-
-            <div className="proof-body">
-              <div className="verdict-line">
-                <KindBadge verdict="fail" kind={PROOF.kind} />
-                <span className="why">found by {PROOF.found}</span>
-              </div>
-              <div className="mini-line">{PROOF.minimised}</div>
-              <div className="input-label">smallest input that still breaks it</div>
-              <pre className="codeblock">{PROOF.input}</pre>
-              <DiffIO expected={PROOF.expected} got={PROOF.got} />
-              <div className="notice">
-                <span className="mono dim2">wrapper</span>
-                <span>{PROOF.wrapper}</span>
-              </div>
-            </div>
-            <div className="proof-foot">
-              <span>no key, no model, no network</span>
-              <span>judged in a sandbox</span>
-            </div>
-          </div>
-        </Reveal>
-      </section>
+    <>
+      <CinematicHero health={health} />
+      <div className="landing">
 
       <section className="versus">
         <Reveal>
@@ -398,6 +301,7 @@ export default function Landing({ health }: { health: Health | null }) {
           </Reveal>
         </div>
       </section>
-    </div>
+      </div>
+    </>
   );
 }
