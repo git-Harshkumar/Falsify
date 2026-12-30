@@ -1,0 +1,4 @@
+# The API. FastAPI and uvicorn are the only third-party packages; judgekit
+# itself is standard library only.
+fastapi>=0.115,<1.0
+uvicorn[standard]>=0.30,<1.0

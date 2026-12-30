@@ -1,0 +1,13 @@
+{
+  "name": "Pairs with sum k",
+  "time_limit_ms": 2000,
+  "oracle_time_limit_ms": 8000,
+  "oracle_max_n": 400,
+  "answer": {"check": "tokens"},
+  "limits": {
+    "n": {"min": 1, "max": 200000},
+    "k": {"min": -4000000000, "max": 4000000000},
+    "a_i": {"min": -2000000000, "max": 2000000000}
+  },
+  "format": {"count_token": 0, "list_start": 2, "scalar_tokens": [1]}
+}

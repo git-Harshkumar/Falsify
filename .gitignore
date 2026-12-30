@@ -1,0 +1,29 @@
+# secrets and local configuration
+.env
+web/.env
+
+# python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+
+# node / the front end
+web/node_modules/
+web/dist/
+*.tsbuildinfo
+
+# run artefacts
+counterexample.txt
+demo-transcript.txt
+refused/
+api/var/
+runs/
+
+# editors and operating systems
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

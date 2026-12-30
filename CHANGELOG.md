@@ -1,0 +1,199 @@
+# v1.2 - the website, and a real jail
+
+React + Vite + TypeScript on the front, FastAPI on the back, and the back calls
+the same `judgekit` the CLI calls. No second copy of the search, the
+minimisation or the verdicts.
+
+    python -m api.app          # API, and the built site on the same origin
+    cd web && npm run dev      # or the dev server, proxying /api
+
+## The pipeline became callable
+
+`judgekit/engine.py` is the flow that used to live inside `cli.cmd_check`, moved
+out unchanged and reporting itself as events: `start`, `plan`, `search_start`,
+`attempt`, `minimising`, `minimise_step`, `timing_start`, `timing`, `result`.
+`judgekit/console.py` renders those events into the report text, and both the CLI
+and the API use it - the report under a result on the site is the CLI's own
+output, character for character.
+
+The CLI prints exactly what it printed in v1.2. `demo.py`: 48/48.
+
+## What a server needs that a laptop does not
+
+* `judgekit/sandbox.py`: `docker` (one container per run, `--network none`,
+  read-only root, tmpfs `/tmp`, memory / cpu / pid caps, `--rm`), `bwrap`
+  (bubblewrap, user + network namespaces, read-only root), or `local` (nothing,
+  and it refuses to be selected unless `JUDGE_ALLOW_UNSANDBOXED=1`). With no jail
+  the API refuses to execute at all: 503, and `/api/health` says why.
+* A wall-clock budget per run. Hitting it reports **did not finish**, never a
+  pass: `engine.BudgetExceeded`, exit 5, and `verdict.py` now says so.
+* Caps on code size, tests, per-test time, queue width, concurrency, and a
+  per-IP rate limit. A run names a problem id; the client never sends a path.
+
+## Verified
+
+* the kth_distinct counterexample through the API, unmodified class-only file:
+  `2 1 qszd tioc`, expected `qszd`, got `tioc` - identical to the CLI's.
+* a solution that opens a socket: `OSError: [Errno 101] Network is unreachable`
+  inside the jail.
+* an endless loop: killed at the limit, reported as a timeout.
+* `JUDGE_SANDBOX=docker` on a host with no Docker: health `ready:false`, POST 503.
+
+## Not verified
+
+The machine this was built on has no Docker daemon, so the `docker` backend is
+written and reviewed but was **not executed**; every jail claim above comes from
+the `bwrap` backend, which was. The Dockerfile, `Dockerfile.sandbox` and
+`render.yaml` are unbuilt and undeployed.
+
+# v1.2 - the submission adapter
+
+LeetCode's editor gives you a bare `class Solution` with no `main`, and v1
+refused it, because v1 needed a program that reads stdin. The wrapper had to be
+written by hand first, which put the solution and the harness in the same file.
+This release writes that wrapper for you.
+
+    entry   : no main() in the file - generated a wrapper around Solution::kthDistinct
+    wrapper : reads stdin as token 0 = the count, token 1 -> k, n values from token 2 -> arr
+
+## What it does
+
+`judgekit/submission.py` decides what a solution file is. A C++ file with `main`
+and a Python file that runs something at module level are programs, and are run
+exactly as before - the adapter returns before touching them, so nothing about
+v1's behaviour changes. Everything else is a submission: `class Solution` with one
+public method in C++ or Python, or the plain-function Python form.
+
+For a submission it reads the method's signature, maps each parameter onto the
+problem's declared input (`format.count_token`, `list_start`, `scalar_tokens`,
+and a new `format.matrix` for nested vectors), generates a wrapper, and runs
+that. The wrapper includes the submitted file with the prelude LeetCode puts in
+front of it (the standard headers and `using namespace std;`), so a class that
+says `string` and `vector` compiles with no includes of its own.
+
+Nothing is written next to the solution: the wrapper lives in the run's temp
+directory and goes with it. `--keep-temp` keeps it, and `--json` reports the same
+facts under `"wrapper"`.
+
+## What it refuses
+
+Anything it cannot map exactly, by name, exit 2, no traceback: a pointer
+parameter, two lists, a nested vector without `format.matrix`, a scalar count
+that disagrees with `format.scalar_tokens`, a `multi_test` input, a class with two
+public methods that both fit, a Python `def main()` that is never called, and
+`.java`. A wrapper that read the input wrong would accuse a correct solution,
+which is the one failure this tool exists to prevent, so guessing is not on the
+table.
+
+Python annotations are used when present. Without one, the tool reads the first
+parameter as the list (or matrix) and prints that convention in the report
+instead of deciding quietly.
+
+## Also in this build
+
+- `problems/row_sums` and its class-only solutions: a `vector<vector<int>>`
+  parameter, a `vector<long long>` return, and a real bug to find (an `int`
+  accumulator over a row that sums past 2^31).
+- A problem can now spell its own booleans (`"answer": {"true_word": "True"}`),
+  since a Python oracle prints `True` and a C++ one prints `true`.
+- `problem.shrink_candidates` allows a shrinker 1 MiB of candidates instead of
+  64 KiB. A shrinker for a large input emits large candidates, and the old cap
+  silently fell back to the generic shrinker, which then produced candidates the
+  validator threw away - the failure looked like "already minimal".
+- The banner prints the real version, `v1.2.0`, instead of a hard-coded `v1`.
+- Suite 4 in `demo.py`: 11 scenarios over the adapter, including a real
+  LeetCode submission and the same logic with a hand-written `main`, which must
+  both return `2 1 qszd tioc`. 48 scenarios in total.
+
+# v1 - the integration
+
+The tool grew one milestone at a time, and each milestone rebuilt the previous
+one from scratch. The code worked, but it carried the seams of that history. v1
+collapses them. No check, verdict, exit code or demo scenario
+was dropped; the count went from 31 to 37.
+
+## One entry point
+
+    before: judge.py run --problem DIR | run --spec DIR --assets-out DIR | assets | timing | plan | problems
+    after:  judge.py check TARGET | assets SPEC | timing TARGET | plan TARGET | problems
+
+`check` takes a problem folder or a spec folder and does the right thing with
+either. Before, `run --spec` was a second path that generated the assets, then
+mutated its own parsed arguments (`args.problem = ...`) and fell through into the
+run code; it now goes through the same resolver as everything else. The
+`--assets-from-llm` alias is gone: it was a leftover from the milestone-1 TODO,
+and `--spec` (now just "a spec folder as TARGET") is the feature.
+
+`run` is not kept as an alias. The rename is the one thing an existing habit has
+to learn, and the reproduce line printed by every report uses the new form.
+
+## One owner for the verdicts and the exit codes
+
+New `judgekit/verdict.py`: the verdict names, the words printed for them, and the
+exit codes. Before, the kind-to-text mapping existed twice (`cli._kind` and
+`report._kind_text`), the timing verdict names were defined in `timing.py` and
+re-exported through `report.py`, and the exit code for a timing result was
+computed in `cli._timing_exit`. Now `TimingResult.exit_code` asks `verdict.py`,
+and `cli.py` returns that.
+
+## One shape table
+
+`contract.py` carried its own copy of the shape vocabulary that `search.py`
+builds the plan from. Those two lists had to be kept in step by hand, and a
+mismatch would have had the prompt demand a shape the plan never runs. Now
+`search.SHAPES` is the only table: the plan filters it by the problem's limits,
+and the prompt renders it. The prompt text is byte-identical to before.
+
+## One demo
+
+`demo.py`, `demo_m2.py` and `demo_tle.py` were three copies of the same forty-line
+runner with different scenario lists. They are now one `demo.py`: a five-act story
+that walks the tool end to end, then the three suites behind `--suite 1|2|3`, all
+through one runner that also checks for tracebacks, leftover processes and files
+that should not have been written.
+
+## One README
+
+The old README was ordered by milestone, so the quick start appeared three times
+and the honest-limits section was spread across it. It is now ordered for someone
+who has never seen the tool: QUICKSTART, what it does, the five commands, the spec
+format, the asset contract, the self-check, the verdict table, the plan, the
+timing stage, the Gemini wiring, the demo, and the limits - all kept.
+
+## Removed
+
+* `judgekit/llm.py` - a tombstone that raised `LLMNotConfigured`. Its job moved to
+  `providers.py` in milestone 2 and nothing imported it.
+* `--assets-from-llm`, `run`'s `--problem`/`--spec` pair, and the `getattr(args,
+  ...)` shuffling in `_generate` that existed to serve both callers.
+* `report._ratio_text` (a second copy of `timing._ratio`), `report._short` (now
+  `report.short_path`, used by both `report` and `cli`).
+
+## Changed wording, not behaviour
+
+* The banner says `counterexample finder  -  v1`.
+* The reproduce line prints `python judge.py check ... --only-input
+  counterexample.txt`, which is the command that actually exists now.
+
+## One scenario made honest
+
+Suite 3's "quadratic whose inner loop is in C" asserted `TOO SLOW (PREDICTED)`.
+The prediction gate needs three usable points in the growth fit, and the two
+lowest rungs of the ladder sit near the start-up floor, so whether the gate fires
+depends on how quiet the machine is: the same code produced `PREDICTED` on one run
+and `MEASURED` on the next. The scenario now requires a labelled timing verdict
+with its evidence (exit 4, and either the measured size or "this is a prediction"),
+and a new scenario 4b renders the prediction's exact wording from a predicted
+result, so the wording is still pinned deterministically. That is 11 timing
+scenarios instead of 10.
+
+## v1.1
+
+- A `.env` file next to `judge.py` is now read at startup (`judgekit/dotenv.py`,
+  standard library only). A real environment variable still wins over the file.
+  `.env.example` is included and `.env` is gitignored. This exists because the
+  Windows shell keeps `$env:...` lines in its history file, so a key typed into
+  the terminal is not really private.
+- The 2053 "Kth Distinct String in an Array" problem and its spec are bundled,
+  with a wrong C++ solution and a correct one, as a worked example of a problem
+  where the failure is not numeric.

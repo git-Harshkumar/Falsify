@@ -1,0 +1,5 @@
+{
+  "name": "Pairs with sum k",
+  "limits": {"n": {"min": 10, "max": 5}, "a_i": {"min": -5, "max": 5}},
+  "answer": {"check": "tokens"}
+}

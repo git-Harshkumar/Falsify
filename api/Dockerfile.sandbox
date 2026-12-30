@@ -1,0 +1,13 @@
+# The judge image: where a stranger's submission actually runs.
+# Nothing else is in here on purpose - no curl, no network tools, no pip.
+# Built once:  docker build -f api/Dockerfile.sandbox -t counterexample-judge:1.2 .
+FROM debian:bookworm-slim
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        python3 g++ coreutils && rm -rf /var/lib/apt/lists/*
+
+# A user that owns nothing; the container still runs as root by default but the
+# filesystem is read-only and the run directory is the only writable mount.
+RUN useradd --no-create-home --shell /usr/sbin/nologin judge
+WORKDIR /tmp
+ENTRYPOINT []

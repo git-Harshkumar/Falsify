@@ -1,0 +1,1 @@
+Counted pairs of indices, not of values, so duplicates are handled by multiplicities. The overflow shape is only reachable because |a_i| can reach 2e9, where 2 * a_i exceeds a signed 32-bit int.

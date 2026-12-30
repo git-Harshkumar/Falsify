@@ -1,0 +1,60 @@
+import type { Example, Health, Problem, Run, SharedResult } from "./types";
+
+// Empty means "same origin": the API serves this build in production-single-origin
+// and the Vite dev server proxies /api to it. On Vercel, set VITE_API_BASE.
+const BASE = (import.meta.env.VITE_API_BASE ?? "").replace(/\/$/, "");
+
+export class ApiError extends Error {
+  status: number;
+  code: string;
+  constructor(status: number, code: string, message: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+async function call<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(BASE + path, {
+    ...init,
+    headers: { "content-type": "application/json", ...(init?.headers ?? {}) },
+  });
+  const text = await res.text();
+  let body: unknown = null;
+  try {
+    body = text ? JSON.parse(text) : null;
+  } catch {
+    body = { message: text.slice(0, 400) };
+  }
+  if (!res.ok) {
+    const b = body as { error?: string; message?: string };
+    throw new ApiError(res.status, b?.error ?? "http_" + res.status,
+      b?.message ?? res.statusText);
+  }
+  return body as T;
+}
+
+export const api = {
+  health: () => call<Health>("/api/health"),
+  problems: () => call<{ problems: Problem[] }>("/api/problems").then((r) => r.problems),
+  examples: (id: string) =>
+    call<{ examples: Example[] }>(`/api/problems/${encodeURIComponent(id)}/examples`)
+      .then((r) => r.examples),
+  startRun: (body: {
+    problem_id: string;
+    language: string;
+    code: string;
+    options?: { minimise?: boolean; timing?: boolean; max_tests?: number };
+  }) => call<{ id: string; slug: string; status: string }>("/api/runs", {
+    method: "POST",
+    body: JSON.stringify(body),
+  }),
+  run: (id: string, after = 0) =>
+    call<Run>(`/api/runs/${encodeURIComponent(id)}?after=${after}`),
+  result: (slug: string) =>
+    call<SharedResult>(`/api/results/${encodeURIComponent(slug)}`),
+};
+
+export function shareUrl(slug: string): string {
+  return `${window.location.origin}/r/${slug}`;
+}

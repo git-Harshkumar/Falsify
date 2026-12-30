@@ -1,0 +1,1 @@
+Second try, after the harness told me sample 2 came out 1 instead of 2: counting pairs of indices with an O(n^2) loop, duplicates included.

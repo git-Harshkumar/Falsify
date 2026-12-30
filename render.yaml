@@ -1,0 +1,43 @@
+# Render blueprint for the API. The web app goes to Vercel (see web/vercel.json).
+#
+# READ THIS BEFORE DEPLOYING: the API executes submitted code, so it needs a
+# Docker daemon to start a container per run. Render's managed runtime does not
+# give you one. Two honest options:
+#
+#   1. Run this image on a host that has Docker (a Fly.io machine, a VPS, or
+#      `docker compose`), with the sandbox image built next to it, and mount the
+#      daemon socket. That is the configuration this file describes, and the one
+#      the sandbox was designed for.
+#   2. Deploy to Render as below and set JUDGE_SANDBOX=bwrap, if the platform lets
+#      the container create user namespaces. If it does not, /api/health reports
+#      ready:false and every run is refused - which is the intended failure mode,
+#      not a bug.
+services:
+  - type: web
+    name: counterexample-api
+    runtime: docker
+    dockerfilePath: ./api/Dockerfile
+    dockerContext: .
+    plan: starter
+    healthCheckPath: /api/health
+    envVars:
+      - key: JUDGE_SANDBOX
+        value: docker
+      - key: JUDGE_CORS_ORIGINS
+        sync: false          # set to the Vercel URL, e.g. https://counterexample.vercel.app
+      - key: JUDGE_RUNS_DIR
+        value: /data/runs
+      - key: JUDGE_RUN_BUDGET_S
+        value: "90"
+      - key: JUDGE_RUNS_PER_HOUR
+        value: "20"
+      - key: JUDGE_MAX_CONCURRENT
+        value: "2"
+      # Only needed for runs built from a pasted statement (the model-backed
+      # suite builder). Leave unset to keep the workbench on bundled problems.
+      - key: GEMINI_API_KEY
+        sync: false
+    disk:
+      name: runs
+      mountPath: /data
+      sizeGB: 1

@@ -1,0 +1,7 @@
+Sure! Here are the three files you asked for. I will start with the generator:
+
+gen.py
+    import random
+    ...
+
+Let me know if you want me to explain any of them.

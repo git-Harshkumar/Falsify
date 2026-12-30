@@ -1,0 +1,324 @@
+"""What the model is asked for, and how the answer is parsed or thrown out.
+
+The reply is ONE JSON object. Code travels as strings inside it, because that is
+what a model produces most reliably and it keeps the three programs separate in
+the transport. Everything about the reply is checked before a single line of the
+model's code is allowed to run against a candidate solution:
+
+  * it must parse as JSON and be an object
+  * it must carry meta, gen_py, validator_py and brute_py
+  * each program must compile (compile(), never exec())
+  * meta.limits must be a real constraint block with n in it
+
+Anything else is an AssetError with a message that names the field and what was
+wrong with it. A malformed reply is never half-used.
+"""
+
+from __future__ import annotations
+
+import json
+
+from .search import SHAPES
+
+CONTRACT_VERSION = "1"
+
+REQUIRED_CODE = ("gen_py", "validator_py", "brute_py")
+OPTIONAL_CODE = ("shrink_py", "explain_py")
+
+# The shape table lives in judgekit/search.py, next to the code that decides
+# which shapes a problem's limits imply. This module only renders it for the
+# prompt, so the prompt can never ask for a shape the plan does not run.
+def _shape_lines():
+    return "\n".join("  %-15s support when %-26s (%s)" % (spec.name, spec.condition,
+                                                          spec.summary)
+                     for spec in SHAPES)
+
+
+class AssetError(Exception):
+    """The model's reply cannot be used. Message is meant to be shown as-is."""
+
+    def __init__(self, message, reply_head=""):
+        super().__init__(message)
+        self.message = message
+        self.reply_head = reply_head
+
+
+def _samples_for_prompt(spec, limit=6):
+    blocks = []
+    for index, sample in enumerate(spec.samples[:limit], 1):
+        blocks.append("--- sample %d in ---\n%s--- sample %d out ---\n%s"
+                      % (index, sample["input"].rstrip("\n"), index, sample["output"]))
+    if len(spec.samples) > limit:
+        blocks.append("(%d more samples are on disk and will be used to check your code)"
+                      % (len(spec.samples) - limit))
+    return "\n".join(blocks)
+
+
+def build_prompt(spec, feedback=None):
+    """The whole prompt: statement, samples, the contract, and any retry feedback."""
+    parts = [
+        "You are writing the test harness for one competitive-programming problem so "
+        "that a stress test can hunt for counterexamples to a candidate solution.",
+        "",
+        "You write three small Python 3 programs and the constraint block they share. "
+        "A deterministic search then generates inputs, validates them, and compares the "
+        "candidate solution against your brute force. Your programs are the only part "
+        "of this that a human cannot write by hand when stuck, so they have to be right.",
+        "",
+        "=" * 72,
+        "PROBLEM STATEMENT",
+        "=" * 72,
+        spec.statement.strip(),
+        "",
+        "=" * 72,
+        "OFFICIAL SAMPLES",
+        "=" * 72,
+        _samples_for_prompt(spec),
+        "",
+        "=" * 72,
+        "WHAT TO RETURN",
+        "=" * 72,
+        "One JSON object, nothing else, with these keys:",
+        "",
+        '  "meta"          object, the constraints you inferred (schema below)',
+        '  "gen_py"        string, source of gen.py',
+        '  "validator_py"  string, source of validator.py',
+        '  "brute_py"      string, source of brute.py',
+        '  "shrink_py"     string, OPTIONAL: only for input formats the generic shrinker '
+        "cannot cut (multi-test files, grids, graphs)",
+        '  "explain_py"    string, OPTIONAL: reads the counterexample JSON on stdin and '
+        "prints a short plain-English explanation",
+        '  "notes"         string, OPTIONAL: one or two sentences on what you assumed',
+        "",
+        "meta, exactly these keys (extra keys are ignored):",
+        "",
+        '  "name"          "Human readable title"',
+        '  "limits"        {"n": {"min": 1, "max": 200000}, "a_i": {"min": -1000000000,',
+        '                   "max": 1000000000}, "k": {...}, "t": {...}}',
+        '  "format"        {"count_token": 0, "list_start": 1, "scalar_tokens": [1]}',
+        '  "oracle_max_n"  400    largest n your brute force can still finish',
+        '  "answer"        {"check": "tokens"} or {"check": "float", "epsilon": 1e-6}',
+        '  "multi_test"    false  true when one input file holds several test cases',
+        '  "time_limit_ms" 2000',
+        '  "oracle_time_limit_ms" 8000',
+        "",
+        "Every limit entry needs an integer min and max with min <= max. Use the keys the "
+        "statement actually has: n for the array size, t for the number of test cases, "
+        "a_i for the value range, and a key per extra scalar (k, m, ...). format "
+        "describes a count-then-values input: count_token is the position of the count, "
+        "list_start the position of the first value, scalar_tokens the positions of "
+        "scalars that sit between them.",
+        "",
+        "gen.py:",
+        "  python gen.py --shape SHAPE --seed N --n-cap C   prints ONE input on stdout",
+        "  optional: print \"SIZE n=<n>\" on stderr so the harness can label the run",
+        "  the same (shape, seed) must always print the same input: seed a random.Random "
+        "with the shape and the seed, never with time or os.urandom",
+        "  --n-cap is the largest n you may emit; stay at or below it and inside your limits",
+        "  support every shape below whose condition your own limits satisfy; for a shape "
+        "you cannot support, exit non-zero with a message instead of printing something "
+        "that breaks the constraints:",
+        "",
+        _shape_lines(),
+        "",
+        "validator.py:",
+        "  reads ONE input on stdin. exit 0 = valid, exit non-zero = invalid.",
+        "  print the reason on stderr. Check every constraint in meta, including the "
+        "number of values matching the declared count, and reject trailing junk.",
+        "",
+        "brute.py:",
+        "  reads ONE input on stdin, prints the answer on stdout. It is the oracle: it "
+        "must be obviously correct, and slow is fine (O(n^2) at n <= oracle_max_n).",
+        "",
+        "Rules for all three: Python 3 standard library only. No network, no files, no "
+        "input() prompts, no reading arguments other than gen.py's. Print nothing except "
+        "the answer (brute) or the reason (validator stderr).",
+        "",
+        "Your code will be checked before it is used: the validator must accept every "
+        "official sample, the brute force must reproduce every official sample answer, "
+        "and the generator must produce inputs the validator accepts for every shape "
+        "your limits imply. If any of that fails you will be told exactly what failed "
+        "and asked again.",
+    ]
+    if feedback:
+        parts += [
+            "",
+            "=" * 72,
+            "YOUR PREVIOUS REPLY WAS REJECTED",
+            "=" * 72,
+            feedback.strip(),
+            "",
+            "Fix the cause. Return the whole JSON object again, not a diff.",
+        ]
+    return "\n".join(parts)
+
+
+def _reply_head(text, limit=400):
+    text = " ".join(text.split())
+    return text[:limit] + ("..." if len(text) > limit else "")
+
+
+def _json_candidates(text):
+    """The forms a reply may arrive in, most likely first."""
+    stripped = text.strip()
+    yield stripped
+    if stripped.startswith("```"):
+        lines = stripped.splitlines()
+        if len(lines) >= 3 and lines[-1].strip().startswith("```"):
+            yield "\n".join(lines[1:-1])
+    brace = stripped.find("{")
+    if brace > 0:
+        yield stripped[brace:]
+
+
+def parse_reply(text):
+    """Turn the model's reply into assets, or raise AssetError. Never executes code."""
+    if not isinstance(text, str):
+        raise AssetError("the provider returned %r, not text" % type(text).__name__)
+    if not text.strip():
+        raise AssetError("the model returned an empty reply")
+
+    data = None
+    first_error = None
+    for candidate in _json_candidates(text):
+        try:
+            parsed = json.loads(candidate)
+        except ValueError as exc:
+            if first_error is None:
+                first_error = str(exc)
+            # a model often appends "let me know if..." after the object; parse the
+            # first JSON value and ignore what follows. A truncated object still fails.
+            try:
+                parsed, _ = json.JSONDecoder().raw_decode(candidate.lstrip())
+            except ValueError:
+                continue
+        data = parsed
+        break
+
+    if data is None:
+        raise AssetError(
+            "the reply is not JSON (%s). A reply must be one JSON object with meta, "
+            "gen_py, validator_py and brute_py." % first_error, _reply_head(text))
+    if not isinstance(data, dict):
+        raise AssetError("the reply is a JSON %s, not an object"
+                         % type(data).__name__, _reply_head(text))
+
+    missing = [key for key in ("meta",) + REQUIRED_CODE if key not in data]
+    if missing:
+        raise AssetError("the reply is missing %s" % ", ".join(missing))
+
+    for key in REQUIRED_CODE + OPTIONAL_CODE:
+        if key not in data or data[key] is None:
+            continue
+        if not isinstance(data[key], str):
+            raise AssetError("%s must be a string of Python source, got %s"
+                             % (key, type(data[key]).__name__))
+        if not data[key].strip():
+            raise AssetError("%s is empty" % key)
+        _must_compile(key, data[key])
+
+    meta = data["meta"]
+    if not isinstance(meta, dict):
+        raise AssetError("meta must be an object, got %s" % type(meta).__name__)
+    meta = _check_meta(meta)
+
+    notes = data.get("notes") or ""
+    if not isinstance(notes, str):
+        notes = str(notes)
+
+    return {
+        "meta": meta,
+        "gen_py": data["gen_py"],
+        "validator_py": data["validator_py"],
+        "brute_py": data["brute_py"],
+        "shrink_py": data.get("shrink_py") or "",
+        "explain_py": data.get("explain_py") or "",
+        "notes": notes.strip(),
+    }
+
+
+def _must_compile(key, source):
+    try:
+        compile(source, "<%s>" % key.replace("_py", ".py"), "exec")
+    except SyntaxError as exc:
+        raise AssetError("%s does not compile: SyntaxError at line %s: %s"
+                         % (key, exc.lineno, exc.msg))
+
+
+def _as_int(value, where):
+    if isinstance(value, bool):
+        raise AssetError("%s must be an integer, got a boolean" % where)
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, str):
+        try:
+            return int(value.strip())
+        except ValueError:
+            pass
+    raise AssetError("%s must be an integer, got %r" % (where, value))
+
+
+def _check_meta(meta):
+    limits = meta.get("limits")
+    if not isinstance(limits, dict) or not limits:
+        raise AssetError('meta.limits must be a non-empty object, e.g. '
+                         '{"n": {"min": 1, "max": 200000}}')
+    clean = {}
+    for key, entry in limits.items():
+        if not isinstance(entry, dict):
+            raise AssetError("meta.limits.%s must be an object with min and max" % key)
+        if "min" not in entry or "max" not in entry:
+            raise AssetError("meta.limits.%s needs both min and max" % key)
+        lo = _as_int(entry["min"], "meta.limits.%s.min" % key)
+        hi = _as_int(entry["max"], "meta.limits.%s.max" % key)
+        if lo > hi:
+            raise AssetError("meta.limits.%s has min %d > max %d" % (key, lo, hi))
+        clean[key] = {"min": lo, "max": hi}
+    if "n" not in clean:
+        raise AssetError('meta.limits has no "n": the search plan needs the size bound')
+    if clean["n"]["min"] < 0:
+        raise AssetError("meta.limits.n.min is negative (%d)" % clean["n"]["min"])
+    if clean["n"]["max"] < 1:
+        raise AssetError("meta.limits.n.max must be at least 1")
+
+    out = {"limits": clean}
+
+    name = meta.get("name", "")
+    out["name"] = name if isinstance(name, str) and name.strip() else "Untitled problem"
+
+    answer = meta.get("answer", {"check": "tokens"})
+    if not isinstance(answer, dict):
+        raise AssetError('meta.answer must be {"check": "tokens"} or {"check": "float"}')
+    mode = answer.get("check", "tokens")
+    if mode not in ("tokens", "float"):
+        raise AssetError('meta.answer.check is %r; use "tokens" or "float"' % (mode,))
+    out["answer"] = {"check": mode}
+    if mode == "float":
+        out["answer"]["epsilon"] = float(answer.get("epsilon", 1e-6))
+
+    for key, default in (("time_limit_ms", 2000), ("oracle_time_limit_ms", 8000),
+                         ("oracle_max_n", 400)):
+        value = _as_int(meta.get(key, default), "meta.%s" % key)
+        if value <= 0:
+            raise AssetError("meta.%s must be positive" % key)
+        out[key] = value
+
+    out["multi_test"] = bool(meta.get("multi_test", False))
+
+    fmt = meta.get("format")
+    if fmt is not None:
+        if not isinstance(fmt, dict):
+            raise AssetError("meta.format must be an object")
+        clean_fmt = {}
+        for key in ("count_token", "list_start"):
+            if key in fmt:
+                clean_fmt[key] = _as_int(fmt[key], "meta.format.%s" % key)
+        if "scalar_tokens" in fmt:
+            if not isinstance(fmt["scalar_tokens"], list):
+                raise AssetError("meta.format.scalar_tokens must be a list")
+            clean_fmt["scalar_tokens"] = [_as_int(v, "meta.format.scalar_tokens[]")
+                                          for v in fmt["scalar_tokens"]]
+        out["format"] = clean_fmt
+    return out

@@ -1,0 +1,30 @@
+{
+  "name": "Pairs with sum k (tiny bounds)",
+  "time_limit_ms": 2000,
+  "oracle_time_limit_ms": 8000,
+  "oracle_max_n": 300,
+  "answer": {
+    "check": "tokens"
+  },
+  "limits": {
+    "n": {
+      "min": 1,
+      "max": 300
+    },
+    "k": {
+      "min": -1000,
+      "max": 1000
+    },
+    "a_i": {
+      "min": -1000,
+      "max": 1000
+    }
+  },
+  "format": {
+    "count_token": 0,
+    "list_start": 2,
+    "scalar_tokens": [
+      1
+    ]
+  }
+}

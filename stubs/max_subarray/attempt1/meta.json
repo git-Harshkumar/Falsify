@@ -1,0 +1,12 @@
+{
+  "name": "Maximum subarray sum",
+  "time_limit_ms": 2000,
+  "oracle_time_limit_ms": 8000,
+  "oracle_max_n": 400,
+  "answer": {"check": "tokens"},
+  "limits": {
+    "n": {"min": 1, "max": 200000},
+    "a_i": {"min": -1000000000, "max": 1000000000}
+  },
+  "format": {"count_token": 0, "list_start": 1}
+}

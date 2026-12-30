@@ -1,0 +1,162 @@
+"""The part that decides whether a generated suite can be trusted.
+
+A model-written gen.py / validator.py / brute.py is not used to judge anything
+until it has answered the official samples correctly and shown that its own
+generator stays inside its own validator. Six rules, in this order:
+
+  1. every generated file compiles
+  2. meta.json loads and declares a usable size bound
+  3. the validator accepts every official sample input
+  4. the brute force reproduces every official sample answer
+  5. for every shape the search plan will ask for, the generator produces an
+     input the validator accepts and the brute force answers
+  6. if the model also wrote explain.py, it runs on one sample without crashing
+
+Rule 3 and 4 are the ones that matter. A brute force that disagrees with the
+official samples is a wrong oracle, and a wrong oracle accuses correct solutions.
+Rule 5 is what stops a generator from emitting `n=0` or a short array and having
+the validator throw it away silently for every single test.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .problem import Problem, ProblemError
+from .search import build_plan, check_answer
+
+GENERATED_FILES = ("gen.py", "validator.py", "brute.py", "shrink.py", "explain.py")
+
+
+@dataclass
+class Check:
+    name: str
+    ok: bool
+    detail: str = ""
+
+
+@dataclass
+class Report:
+    checks: list = field(default_factory=list)
+
+    @property
+    def ok(self):
+        return all(check.ok for check in self.checks) and bool(self.checks)
+
+    @property
+    def passed(self):
+        return sum(1 for check in self.checks if check.ok)
+
+    @property
+    def total(self):
+        return len(self.checks)
+
+    def failures(self):
+        return [check for check in self.checks if not check.ok]
+
+    def summary(self):
+        return "self-check: %d/%d passed" % (self.passed, self.total)
+
+    def lines(self):
+        out = []
+        for check in self.checks:
+            out.append("  %-6s %s%s" % ("ok" if check.ok else "FAILED", check.name,
+                                        (": " + check.detail) if check.detail else ""))
+        out.append("  " + self.summary())
+        return "\n".join(out)
+
+    def feedback(self):
+        """What goes back to the model on the next attempt."""
+        if self.ok:
+            return ""
+        out = ["Your assets failed the self-check. %d of %d checks failed."
+               % (len(self.failures()), self.total), ""]
+        for check in self.failures():
+            out.append("- %s: %s" % (check.name, check.detail or "failed"))
+        out.append("")
+        out.append("These are real runs of your own code, not a static review.")
+        return "\n".join(out)
+
+
+def _truncate(text, limit=300):
+    text = " ".join(str(text).split())
+    return text[:limit] + ("..." if len(text) > limit else "")
+
+
+def run_checks(problem_dir, spec, workdir):
+    """Run every rule against a directory of generated assets. Never raises."""
+    problem_dir = Path(problem_dir)
+    workdir = Path(workdir)
+    report = Report()
+
+    for filename in GENERATED_FILES:
+        path = problem_dir / filename
+        if not path.is_file():
+            continue
+        try:
+            compile(path.read_text(encoding="utf-8"), str(path), "exec")
+            report.checks.append(Check("%s compiles" % filename, True))
+        except SyntaxError as exc:
+            report.checks.append(Check("%s compiles" % filename, False,
+                                       "SyntaxError at line %s: %s" % (exc.lineno, exc.msg)))
+    if not report.ok:
+        return report
+
+    try:
+        problem = Problem(problem_dir, workdir / "selfcheck")
+    except ProblemError as exc:
+        report.checks.append(Check("problem folder loads", False, str(exc)))
+        return report
+    report.checks.append(Check("meta.json loads", True, problem.limits_text()))
+
+    for index, sample in enumerate(spec.samples, 1):
+        valid, why = problem.validate(sample["input"])
+        report.checks.append(Check("sample %d accepted by validator" % index, valid, why))
+        if not valid:
+            continue
+        oracle = problem.oracle(sample["input"])
+        if oracle.status != "ok":
+            report.checks.append(Check("sample %d answered by brute.py" % index, False,
+                                       "brute.py did not finish cleanly (%s)%s"
+                                       % (oracle.status,
+                                          (": " + _truncate(oracle.stderr)) if oracle.stderr else "")))
+            continue
+        same, note = check_answer(problem, sample["output"], oracle.stdout)
+        detail = ""
+        if not same:
+            detail = ("official answer is %r, brute.py printed %r%s"
+                      % (_truncate(sample["output"], 120), _truncate(oracle.stdout, 120),
+                         (" (" + note + ")") if note else ""))
+        report.checks.append(Check("sample %d answered by brute.py" % index, same, detail))
+
+    plan = build_plan(problem)
+    for shape in plan:
+        seed = shape.seeds[0]
+        label = "gen.py %s (seed %d)" % (shape.name, seed)
+        try:
+            text, _ = problem.generate(shape.name, seed)
+        except ProblemError as exc:
+            report.checks.append(Check(label, False, _truncate(exc)))
+            continue
+        valid, why = problem.validate(text)
+        if not valid:
+            report.checks.append(Check(label, False,
+                                       "the input it printed is not valid: %s" % why))
+            continue
+        oracle = problem.oracle(text)
+        ok = oracle.status == "ok"
+        report.checks.append(Check(label, ok,
+                                   "" if ok else "brute.py failed on that input (%s)"
+                                   % oracle.status))
+
+    if (problem_dir / "explain.py").is_file():
+        sample = spec.samples[0]
+        text = problem.explain({"problem": problem.name, "input": sample["input"],
+                                "expected": sample["output"], "got": sample["output"],
+                                "kind": "wrong_answer", "shape": "sample", "seed": 0,
+                                "solution": "(sample)"})
+        report.checks.append(Check("explain.py runs", bool(text),
+                                   "" if text else "it printed nothing"))
+
+    return report

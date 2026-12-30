@@ -1,0 +1,1 @@
+Non-empty subarray, so the answer can be negative; the brute force tries every (i, j). No overflow shape: 2 * 1e9 still fits in a signed 32-bit int, so I left that shape out of gen.py on purpose.
