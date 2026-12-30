@@ -1,0 +1,3 @@
+Recorded reply for the custom-problem flow: the Kth Distinct suite, written for a
+statement pasted into the workbench. Used by tests/test_custom_problems.py and by
+the API walkthrough; no model is called.

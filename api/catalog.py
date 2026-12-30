@@ -64,6 +64,7 @@ def load(root):
             "multi_test": bool(meta.get("multi_test", False)),
             "statement": statement,
             "samples": _samples(spec),
+            "source": "bundled",
         })
     return problems
 

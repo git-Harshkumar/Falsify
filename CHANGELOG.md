@@ -1,3 +1,71 @@
+# Custom problems: paste a statement, get a suite
+
+The workbench could judge six bundled problems and nothing else. The CLI could
+already turn a statement into a test suite (`judge.py assets`); the site could
+not reach that path. Now it can, and it is the same code.
+
+## What was added
+
+* `api/custom.py`: statement + samples -> a spec folder -> `build_assets` (the
+  model writes gen/validator/brute, the six-rule self-check runs) -> a problem
+  id the workbench can run. Nothing about the pipeline is reimplemented; a
+  problem built this way is a `problems/` folder in a cache, run by the same
+  `Problem`, the same search and the same verdict.
+* The cache, which is the cost control: the key is a hash of the statement and
+  every sample, normalised for line endings. A hit is served from disk, makes no
+  model call, costs nothing and counts against no cap. It lives at
+  `~/.counterexample/custom` (or `JUDGE_CUSTOM_DIR`), outside the repo and outside
+  git.
+* Caps, because the endpoint spends money: 5 new problems per client per hour, 20
+  per day, 8000-byte statement, 6 samples, 3 attempts, one generation at a time.
+  Each refusal names the number, and the numbers are in `/api/custom/limits` and
+  under the form.
+* No key, no spend: with `JUDGE_PROVIDER=gemini` and no `GEMINI_API_KEY` the
+  endpoint answers 422 with a message naming the variable, and the form shows that
+  message and disables the button. No stub fallback, ever.
+* The web flow: "+ new" in the problems column opens a composer in the same
+  frame as the workbench - statement, samples, the caps, and a generation panel
+  that reports `attempt 1 of 3` and each self-check rule as it is decided. On
+  success the problem is selected and ready to run.
+* `GET /api/custom/limits`, `POST /api/custom/problems`,
+  `GET /api/custom/problems/{id}`. `/api/problems` now includes custom problems,
+  marked `source: custom`.
+
+## Progress, without changing a decision
+
+`judgekit/selfcheck.run_checks(..., on_check=)` and
+`judgekit/assets.build_assets(..., on_step=)` take optional callbacks. They report
+each check as it is decided; they do not change the checks, the order, the
+attempts or what is written. The CLI passes neither and is byte-identical in
+behaviour.
+
+## Verified
+
+* `tests/test_custom_problems.py`: 20 tests, no network, no key. The key is stable
+  across line endings and changes with a sample; a second submission is a cache
+  hit with **zero** provider calls; a problem with no samples never constructs a
+  provider; no key / no stub folder / unknown provider refuse with the variable
+  named; the hourly cap trips per client and a cache hit does not count against
+  it; the daily cap trips across clients and survives a restart; the cache is
+  outside the repo and a new process finds it.
+* `tests/`: 50 tests pass (the 30 sandbox tests included).
+* `demo.py`: 48/48, unchanged.
+* API, bundled problems: the wrong class-only C++ submission convicted
+  (`2 1 qszd tioc`, expected `qszd`, got `tioc`), the correct one cleared - so
+  the custom path did not disturb the bundled one.
+* API, custom problem end to end on the stub provider: a pasted Kth Distinct
+  statement and its three samples generated in 0.5 s, 18/18 self-check rules
+  shown one by one, then the wrong class-only Python solution convicted on
+  `3 3 zi v i` (expected `i`, got `v`) after 13 oracle-checked tests and a
+  minimisation from 14 tokens to 5.
+* The same submission again: `cache: hit`, 3 ms, `provider_calls: 0`.
+* Caps at `JUDGE_CUSTOM_PER_HOUR=1 JUDGE_CUSTOM_PER_DAY=2`: the second new problem
+  from one client got 429 `rate_limited`, a second client's got 201, a third got
+  429 `daily_limit`; `usage.today` read 2 of 2.
+
+Not verified, and cannot be from here: that a real model writes a usable suite.
+That needs a key and this build makes no paid call.
+
 # Fix: the docker jail, on Windows
 
 Found by running it, not by reading it. On Docker Desktop for Windows every

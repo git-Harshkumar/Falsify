@@ -519,6 +519,108 @@ exists, and from `problems/<name>/statement.md` otherwise.
 If the problem should stay honest, add a scenario to `demo.py` as well. That is
 where the claims in this README are checked.
 
+## Bring your own problem
+
+The six bundled problems are not the only thing the workbench can judge. Paste a
+statement, add a sample or two, and the same model-backed path the CLI uses
+writes the test suite for it:
+
+    workbench -> "+ new" in the problems column -> paste -> Generate problem
+
+![the new-problem form: the statement, its samples, and the caps under the button](docs/screenshots/06-new-problem.png)
+
+What happens, in this order, with nothing hidden behind a spinner:
+
+1. **The statement and every sample are hashed.** If that hash is already on
+   disk, the suite is served from the cache: no model call, no cost, the same
+   problem id. The same problem submitted twice is generated once.
+2. **The model writes the suite** - `gen.py`, `validator.py`, `brute.py`,
+   `meta.json`, and optionally `shrink.py` and `explain.py` - exactly as
+   `judge.py assets` does, under the same contract and the same three attempts.
+3. **The six-rule self-check runs**, live, rule by rule, against your samples. A
+   suite whose brute force disagrees with your sample answers is refused, and the
+   reason is shown instead of a problem.
+4. **Only an accepted suite is cached**, at `<JUDGE_CUSTOM_DIR>/<hash>/problem/`,
+   outside the repo and outside git. The problem then appears in the workbench
+   like a bundled one: pick it, paste a solution, run.
+
+![generation in progress: attempt 1, each self-check rule as it is decided](docs/screenshots/07-generating.png)
+
+![the wrong class-only Kth Distinct solution, judged against a problem made from a paste](docs/screenshots/08-custom-counterexample.png)
+
+The workbench shows what the pipeline decided and nothing else: `attempt 1 of 3`,
+then one line per rule (`gen.py compiles`, `sample 1 answered by brute.py`,
+`gen.py all_equal (seed 0)`), then either `self-check passed: 18 of 18 rules` or
+the failures that stopped it.
+
+### What it costs, and the caps
+
+One model call per attempt, three attempts maximum, and only for a statement that
+has never been seen before. The cache is the cost control that matters: the same
+problem, submitted again by anyone, costs nothing and never reaches the model.
+
+| cap | default | variable |
+| --- | --- | --- |
+| new problems per client per hour | 5 | `JUDGE_CUSTOM_PER_HOUR` |
+| new problems per day, all clients | 20 | `JUDGE_CUSTOM_PER_DAY` |
+| statement | 8000 bytes | `JUDGE_CUSTOM_STATEMENT_BYTES` |
+| samples per problem | 6 | `JUDGE_CUSTOM_SAMPLES` |
+| bytes per sample | 20000 | `JUDGE_CUSTOM_SAMPLE_BYTES` |
+| attempts | 3 | `JUDGE_CUSTOM_ATTEMPTS` |
+| generations in flight | 3 | `JUDGE_CUSTOM_PENDING` |
+
+The numbers are printed under the form and returned by `GET /api/custom/limits`,
+so nobody has to read this table to find out why a request was refused. A cache
+hit counts against no cap. The daily counter survives a restart (`usage.json`,
+next to the cache), so restarting the API is not a way to spend past the cap.
+
+### No key, no spend, no pretending
+
+With `JUDGE_PROVIDER=gemini` and no `GEMINI_API_KEY`, `POST /api/custom/problems`
+answers **422 `statement_not_enabled`** with a message naming the missing
+variable, and the form shows that message and disables the button instead of
+offering a dead one. There is no stub fallback: a stub that answered anyway would
+hand back a suite for a different problem, and the workbench would then judge
+your solution against test data that has nothing to do with your statement.
+
+`JUDGE_PROVIDER=stub JUDGE_STUB_DIR=<folder>` is the one way to run this flow on
+recorded replies (the tests below do). It is explicit, and the form says so under
+the button.
+
+### The endpoints
+
+| | |
+| --- | --- |
+| `GET /api/custom/limits` | can this server build a suite, at which caps, and how much of today's cap is spent |
+| `POST /api/custom/problems` | `{statement, samples: [{input, output}]}` -> `201 {id, status, cache, problem, poll}` |
+| `GET /api/custom/problems/{id}?after=N` | that generation's steps since N, then the problem |
+
+A generation's steps are `queued`, `provider`, `stage`, `attempt`, `check` (one
+per self-check rule, with `ok` and `detail`), `accepted`, `reply_rejected`,
+`ready`, `refused` or `error`. A refusal carries the message and the attempt
+history, so a failed generation is readable rather than mysterious.
+
+| refusal | status | when |
+| --- | --- | --- |
+| `statement_not_enabled` | 422 | no key, no stub folder, or an unknown `JUDGE_PROVIDER` |
+| `bad_request` | 400 | empty statement, no samples, a sample with no input or output |
+| `statement_too_large`, `too_many_samples`, `sample_too_large` | 413 | over a size cap, with both numbers in the message |
+| `rate_limited` | 429 | this client's hourly cap, `Retry-After` set |
+| `daily_limit` | 429 | the global daily cap |
+| `busy` | 429 | a generation is already running and the queue is full |
+
+### What a generated suite is, and what it is not
+
+It is checked against **your samples only**. A bug the generated brute force
+shares with your solution stays invisible, exactly as with `judge.py assets` -
+the warning is in the cache entry's `record.json` next to the checks that ran.
+
+The generated scripts (`gen.py`, `validator.py`, `brute.py`) are model-written and
+run on the host, outside the jail: the sandbox covers the submitted solution, not
+the harness. That is the same trust model as the CLI, and it is the sharp edge of
+this feature on a public deployment - run it where the statements are yours, or
+keep it behind auth.
+
 ## Wiring in Gemini with your own key
 
 **No key ships with this, nothing here calls a paid API, and the adapter has
@@ -669,7 +771,10 @@ that hits it is reported as **did not finish**, never as a pass.
 
 Caps, all settable by environment variable: code 64 KiB, 60 tests, 5000 ms per
 test, 20 runs per hour per IP, 240 requests per minute, 2 concurrent runs with a
-queue of 8, finished results kept 24 hours. The client never sends a path: a run
+queue of 8, finished results kept 24 hours. Generating a problem from a pasted
+statement has its own caps, and they are the ones that bound spending: 5 new
+problems per client per hour, 20 per day, an 8000-byte statement, 6 samples, and
+one generation at a time - see [the caps table](#what-it-costs-and-the-caps). The client never sends a path: a run
 names a problem id that must be in the server's own catalog, and bundled example
 solutions are looked up by name from `solutions/`.
 
@@ -680,6 +785,9 @@ solutions are looked up by name from `solutions/`.
 | `GET /api/health` | what this server can do, asked by trying to create the jail |
 | `GET /api/problems` | bundled problems with statements and samples |
 | `GET /api/problems/{id}/examples` | the bundled example solutions for one problem |
+| `GET /api/custom/limits` | the suite builder's caps, usage, and why it is off if it is |
+| `POST /api/custom/problems` | statement + samples -> a generated problem (see [above](#bring-your-own-problem)) |
+| `GET /api/custom/problems/{id}?after=N` | that generation's progress, then the problem |
 | `POST /api/runs` | `{problem_id, language: "cpp"\|"python", code, options}` |
 | `GET /api/runs/{id}?after=N` | status plus the events since sequence N |
 | `GET /api/results/{slug}` | a finished result, for its permalink |
@@ -727,7 +835,11 @@ Environment variables, api only:
 | `JUDGE_MAX_CONCURRENT` / `JUDGE_MAX_QUEUE` | `2` / `8` | width of the queue |
 | `JUDGE_RUNS_PER_HOUR` | `20` | per client IP |
 | `JUDGE_RUN_TTL_HOURS` | `24` | how long a share link lives |
-| `GEMINI_API_KEY` + `JUDGE_PROVIDER=gemini` | unset | enables runs built from a *pasted* statement (the model writes gen/validator/brute). Off by default: it spends money per run. |
+| `GEMINI_API_KEY` + `JUDGE_PROVIDER=gemini` | unset | enables problems built from a *pasted* statement (the model writes gen/validator/brute). Off by default: it spends money per new problem. |
+| `JUDGE_CUSTOM_DIR` | `~/.counterexample/custom` | the generated-suite cache. Outside the repo on purpose; mount it if the container should keep it. |
+| `JUDGE_CUSTOM_PER_HOUR` / `JUDGE_CUSTOM_PER_DAY` | `5` / `20` | new problems per client per hour, and per day for everyone |
+| `JUDGE_CUSTOM_STATEMENT_BYTES` / `JUDGE_CUSTOM_SAMPLES` | `8000` / `6` | the size caps on one request |
+| `JUDGE_STUB_DIR` | unset | with `JUDGE_PROVIDER=stub`, the recorded replies to replay (tests only) |
 
 ## Limits
 

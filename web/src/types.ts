@@ -9,6 +9,66 @@ export type Problem = {
   multi_test: boolean;
   statement: string;
   samples: Sample[];
+  /** "bundled" for the problems in problems/, "custom" for one built from a paste. */
+  source?: "bundled" | "custom";
+  created?: string;
+  attempts?: number;
+  provider?: string;
+};
+
+/** The caps on the model-backed suite builder, as the server reports them. */
+export type CustomCaps = {
+  per_hour: number;
+  per_day: number;
+  statement_bytes: number;
+  samples: number;
+  sample_bytes: number;
+  attempts: number;
+  pending: number;
+};
+
+export type CustomUsage = {
+  today: number;
+  per_day: number;
+  cached: number;
+  generated: number;
+  cache_hits: number;
+  refused: number;
+};
+
+export type StatementRuns = {
+  enabled: boolean;
+  reason: string;
+  provider: string;
+  model: string;
+  caps: CustomCaps;
+  usage: CustomUsage;
+  caps_text?: string;
+};
+
+/** One line of a generation: an attempt, one self-check rule, or the outcome. */
+export type CustomStep = {
+  seq: number;
+  at_ms: number;
+  kind: string;
+  text: string;
+  ok?: boolean;
+  name?: string;
+  detail?: string;
+  attempt?: number;
+  attempts?: number;
+};
+
+export type CustomJob = {
+  id: string;
+  status: "queued" | "generating" | "ready" | "refused" | "error";
+  created_at: number;
+  finished_at: number | null;
+  cache: "hit" | "miss" | null;
+  provider_calls: number;
+  steps: CustomStep[];
+  problem: Problem | null;
+  error: { code: string; message: string; history?: string[] } | null;
 };
 
 export type SandboxCheck = { backend: string; ok: boolean; detail: string };
@@ -36,7 +96,7 @@ export type Health = {
     max_queue: number;
     runs_per_hour: number;
   };
-  statement_runs: { enabled: boolean; reason: string };
+  statement_runs: StatementRuns;
 };
 
 export type RunEvent = {

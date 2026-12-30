@@ -108,9 +108,23 @@ def _manifest(spec, provider, attempts, report, assets):
 
 
 def build_assets(spec_dir, out_dir, provider, attempts=3, force=False, say=None,
-                 refused_root=None, workroot=None):
-    """Run the whole chain. Returns Outcome, or raises SetupError / Refused."""
+                 refused_root=None, workroot=None, on_step=None):
+    """Run the whole chain. Returns Outcome, or raises SetupError / Refused.
+
+    `say` is the human's line-by-line transcript (the CLI). `on_step` is the same
+    progress as structured events, for a caller that has to show it in a browser:
+
+        {"type": "attempt",        "attempt": 1, "attempts": 3}
+        {"type": "reply_rejected", "attempt": 1, "message": "..."}
+        {"type": "check",          "attempt": 1, "name": "gen.py compiles",
+                                   "ok": True, "detail": ""}
+        {"type": "accepted",       "attempt": 1, "passed": 8, "total": 8, ...}
+        {"type": "refused",        "message": "...", "attempts": 3, "history": [...]}
+
+    Neither callback changes a decision: the chain is the same one the CLI runs.
+    """
     say = say or (lambda *args: None)
+    step = on_step or (lambda event: None)
     try:
         spec = load_spec(spec_dir)
     except SpecError as exc:
@@ -129,13 +143,17 @@ def build_assets(spec_dir, out_dir, provider, attempts=3, force=False, say=None,
     say("provider: %s" % provider.describe())
     say("samples : %d official sample(s) from the spec" % len(spec.samples))
     say("")
+    step({"type": "start", "provider": provider.describe(),
+          "samples": len(spec.samples)})
 
     for attempt in range(1, attempts + 1):
         say("attempt %d/%d" % (attempt, attempts))
+        step({"type": "attempt", "attempt": attempt, "attempts": attempts})
         prompt = build_prompt(spec, feedback=feedback)
         try:
             reply = provider.complete(prompt, attempt)
         except ProviderError as exc:
+            step({"type": "provider_error", "attempt": attempt, "message": str(exc)})
             raise Refused("the provider failed on attempt %d: %s" % (attempt, exc),
                           attempt, None, history)
 
@@ -143,6 +161,7 @@ def build_assets(spec_dir, out_dir, provider, attempts=3, force=False, say=None,
             assets = parse_reply(reply)
         except AssetError as exc:
             history.append("attempt %d: the reply was rejected: %s" % (attempt, exc.message))
+            step({"type": "reply_rejected", "attempt": attempt, "message": exc.message})
             say("  reply rejected: %s" % exc.message)
             if exc.reply_head:
                 say("  it began: %s" % exc.reply_head)
@@ -156,7 +175,10 @@ def build_assets(spec_dir, out_dir, provider, attempts=3, force=False, say=None,
         attempt_dir = staging_root / ("attempt-%d" % attempt)
         _write_assets(assets, attempt_dir)
 
-        report = run_checks(attempt_dir, spec, staging_root / ("work-%d" % attempt))
+        report = run_checks(attempt_dir, spec, staging_root / ("work-%d" % attempt),
+                            on_check=lambda check: step({
+                                "type": "check", "attempt": attempt, "name": check.name,
+                                "ok": check.ok, "detail": check.detail}))
         for line in report.lines().splitlines():
             say("  " + line.strip() if line.strip() else "")
         if report.ok:
@@ -176,6 +198,8 @@ def build_assets(spec_dir, out_dir, provider, attempts=3, force=False, say=None,
             say("accepted on attempt %d: assets written to %s" % (attempt, out_dir))
             history.append("attempt %d: accepted, %d/%d checks passed"
                            % (attempt, report.passed, report.total))
+            step({"type": "accepted", "attempt": attempt, "passed": report.passed,
+                  "total": report.total, "notes": assets.get("notes", "")})
             return Outcome(out_dir, attempt, report, provider.describe(),
                            assets.get("notes", ""), history)
 
@@ -198,4 +222,6 @@ def build_assets(spec_dir, out_dir, provider, attempts=3, force=False, say=None,
     message = ("the model never produced a usable suite in %d attempt(s): either the "
                "reply could not be parsed, or the assets it wrote failed their own "
                "self-check" % attempts)
+    step({"type": "refused", "message": message, "attempts": attempts,
+          "history": list(history)})
     raise Refused(message, attempts, saved_dir, history)

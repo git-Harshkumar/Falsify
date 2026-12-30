@@ -41,6 +41,7 @@ from judgekit.engine import (BudgetExceeded, BuildError, CheckOptions,  # noqa: 
                              run_check)
 from judgekit.problem import Problem, ProblemError    # noqa: E402
 from judgekit.submission import SubmissionRefused     # noqa: E402
+from .custom import CustomProblems                    # noqa: E402
 
 LANGUAGES = {"cpp": "solution.cpp", "python": "solution.py"}
 ID_RE = re.compile(r"^[a-z0-9_]{1,48}$")
@@ -69,6 +70,21 @@ class Settings:
     ttl_hours: int = field(default_factory=lambda: _env_int("JUDGE_RUN_TTL_HOURS", 24))
     runs_per_hour: int = field(default_factory=lambda: _env_int("JUDGE_RUNS_PER_HOUR", 20))
     requests_per_minute: int = field(default_factory=lambda: _env_int("JUDGE_REQUESTS_PER_MINUTE", 240))
+    # ---- custom problems: the model-backed suite builder, and its caps.
+    # The cache lives outside the repo on purpose: generated suites are not source,
+    # they are a cache, and `git status` should never mention them.
+    custom_dir: Path = field(default_factory=lambda: Path(
+        os.environ.get("JUDGE_CUSTOM_DIR")
+        or (Path.home() / ".counterexample" / "custom")))
+    custom_per_hour: int = field(default_factory=lambda: _env_int("JUDGE_CUSTOM_PER_HOUR", 5))
+    custom_per_day: int = field(default_factory=lambda: _env_int("JUDGE_CUSTOM_PER_DAY", 20))
+    custom_statement_bytes: int = field(default_factory=lambda: _env_int(
+        "JUDGE_CUSTOM_STATEMENT_BYTES", 8000))
+    custom_samples: int = field(default_factory=lambda: _env_int("JUDGE_CUSTOM_SAMPLES", 6))
+    custom_sample_bytes: int = field(default_factory=lambda: _env_int(
+        "JUDGE_CUSTOM_SAMPLE_BYTES", 20000))
+    custom_attempts: int = field(default_factory=lambda: _env_int("JUDGE_CUSTOM_ATTEMPTS", 3))
+    custom_pending: int = field(default_factory=lambda: _env_int("JUDGE_CUSTOM_PENDING", 3))
     cors_origins: list = field(default_factory=lambda: [
         o.strip() for o in os.environ.get(
             "JUDGE_CORS_ORIGINS",
@@ -78,6 +94,57 @@ class Settings:
     def provider(self):
         """Statement -> test suite needs a model. Off unless asked for, by name."""
         return os.environ.get("JUDGE_PROVIDER", "stub").strip().lower()
+
+    @property
+    def stub_dir(self):
+        return os.environ.get("JUDGE_STUB_DIR", "").strip() or None
+
+    @property
+    def model(self):
+        return os.environ.get("JUDGE_MODEL", "gemini-2.5-flash")
+
+    def suite_builder(self):
+        """Can this deployment generate a suite, and if not, exactly why not.
+
+        There is no fallback here on purpose: a stub that answered silently would
+        hand back a suite for a different problem, and the workbench would then
+        judge a solution against test data that has nothing to do with the
+        statement. A refusal with a reason is the only honest answer.
+        """
+        provider = self.provider
+        if provider == "gemini":
+            if not os.environ.get("GEMINI_API_KEY", "").strip():
+                return {
+                    "enabled": False, "provider": "gemini", "model": self.model,
+                    "reason": ("GEMINI_API_KEY is not set on this server, so it cannot "
+                               "write a test suite. It will not fall back to a stub. Set "
+                               "the key and restart, or run one of the bundled problems."),
+                }
+            return {"enabled": True, "provider": "gemini", "model": self.model,
+                    "reason": ""}
+        if provider == "stub":
+            stub = self.stub_dir
+            if not stub:
+                return {
+                    "enabled": False, "provider": "stub", "model": "",
+                    "reason": ("this server is set to replay recorded model replies "
+                               "(JUDGE_PROVIDER=stub) and JUDGE_STUB_DIR is not set, so "
+                               "there is nothing to replay. Set JUDGE_STUB_DIR to a "
+                               "fixture folder, or JUDGE_PROVIDER=gemini with a key."),
+                }
+            if not Path(stub).expanduser().is_dir():
+                return {
+                    "enabled": False, "provider": "stub", "model": "",
+                    "reason": ("JUDGE_STUB_DIR points at %s, which is not a folder."
+                               % stub),
+                }
+            return {"enabled": True, "provider": "stub", "model": "", "reason": ""}
+        return {
+            "enabled": False, "provider": provider, "model": "",
+            "reason": ("JUDGE_PROVIDER=%r is not a provider: use gemini (a real call, "
+                       "needs GEMINI_API_KEY) or stub (recorded replies, for tests)."
+                       % provider),
+        }
 
 
 class StatementNotEnabled(Exception):
@@ -194,6 +261,7 @@ class Service:
         self.catalog = []
         self.execution = {"ready": False, "backend": None, "jail": False,
                           "checks": [], "reasons": []}
+        self.custom = CustomProblems(self.settings)
         self.refresh_catalog()
         self.probe()
 
@@ -202,6 +270,24 @@ class Service:
         from . import catalog as catalog_mod
         self.catalog = catalog_mod.load(ROOT)
         self.problems = catalog_mod.index(self.catalog)
+
+    # -- what can be judged: the bundled problems, then the custom ones ----
+    def all_problems(self):
+        return self.catalog + self.custom.catalog()
+
+    def describe(self, problem_id):
+        """The catalog entry for a problem id, bundled or custom. None if neither."""
+        entry = self.problems.get(problem_id)
+        if entry is not None:
+            return entry
+        problem = self.custom.get(problem_id)
+        return problem.catalog() if problem else None
+
+    def problem_dir(self, problem_id):
+        """Where a problem's own scripts live. The client never names a path."""
+        if problem_id in self.problems:
+            return ROOT / "problems" / problem_id
+        return self.custom.problem_dir(problem_id)
 
     def probe(self):
         """Ask the host, by trying, whether it can jail a run."""
@@ -223,13 +309,13 @@ class Service:
         return self.execution
 
     def health(self):
-        statement_enabled = self.settings.provider == "gemini" and bool(
-            os.environ.get("GEMINI_API_KEY", "").strip())
+        builder = self.settings.suite_builder()
+        custom = self.custom.limits()
         return {
             "ok": True,
             "version": __version__,
             "execution": self.execution,
-            "problems": len(self.catalog),
+            "problems": len(self.catalog) + len(self.custom.problems),
             "limits": {
                 "code_bytes": self.settings.code_bytes,
                 "max_tests": self.settings.max_tests,
@@ -240,10 +326,13 @@ class Service:
                 "runs_per_hour": self.settings.runs_per_hour,
             },
             "statement_runs": {
-                "enabled": statement_enabled,
-                "reason": ("a pasted statement needs the model-backed suite builder; this "
-                           "deployment has it off, so the workbench runs the bundled "
-                           "problems only") if not statement_enabled else "",
+                "enabled": builder["enabled"],
+                "reason": builder["reason"],
+                "provider": builder["provider"],
+                "model": builder["model"],
+                "caps": custom["caps"],
+                "usage": custom["usage"],
+                "caps_text": self.custom.caps_text(),
             },
         }
 
@@ -271,9 +360,11 @@ class Service:
             raise ValueError("code is empty")
         if len(code.encode("utf-8")) > settings.code_bytes:
             raise ValueError("code is larger than %d bytes" % settings.code_bytes)
-        if problem_id not in self.problems:
+        if self.describe(problem_id) is None:
             raise ValueError("unknown problem %r: this server judges %s"
-                             % (problem_id, ", ".join(sorted(self.problems)) or "nothing"))
+                             % (problem_id, ", ".join(
+                                 sorted(self.problems) + sorted(self.custom.problems))
+                                or "nothing"))
         self.guard(client, "run")
 
         with self.lock:
@@ -290,7 +381,7 @@ class Service:
     def _new_run(self, problem_id, code, language, options, client):
         slug = "%s%s" % (time.strftime("%y%m%d"), _token())
         run = Run(id="r_" + _token(10), slug=slug, problem_id=problem_id,
-                  problem_name=self.problems[problem_id]["name"], language=language,
+                  problem_name=self.describe(problem_id)["name"], language=language,
                   code=code, options=_clean_options(options, self.settings), client=client)
         return run
 
@@ -300,7 +391,10 @@ class Service:
         run.status = "running"
         run_dir = Path(tempfile.mkdtemp(prefix=run.id + "-", dir=str(settings.runs_dir)))
         try:
-            problem = Problem(ROOT / "problems" / run.problem_id, run_dir)
+            problem_dir = self.problem_dir(run.problem_id)
+            if problem_dir is None:
+                raise ProblemError("problem %s is no longer available" % run.problem_id)
+            problem = Problem(problem_dir, run_dir)
             box = sandbox_mod.make(run_dir, settings.backend)
             run.add({"type": "sandbox", "backend": box.name, "jail": box.jail,
                      "detail": box.describe().get("isolation", "no isolation")})
@@ -339,7 +433,7 @@ class Service:
                 "report_text": "\n".join(lines),
                 "elapsed_s": round(time.time() - started, 2),
                 "share_url": "/r/%s" % run.slug,
-                "problem": self.problems[run.problem_id],
+                "problem": self.describe(run.problem_id),
             }
         except sandbox_mod.SandboxUnavailable as exc:
             run.status = "error"

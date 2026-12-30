@@ -84,11 +84,23 @@ def _truncate(text, limit=300):
     return text[:limit] + ("..." if len(text) > limit else "")
 
 
-def run_checks(problem_dir, spec, workdir):
-    """Run every rule against a directory of generated assets. Never raises."""
+def run_checks(problem_dir, spec, workdir, on_check=None):
+    """Run every rule against a directory of generated assets. Never raises.
+
+    `on_check` is called with each Check the moment it is decided, so a caller
+    that has someone watching (the API's generation progress) can report which
+    rule is running instead of waiting for the whole report. The checks
+    themselves are unchanged, and so is their order.
+    """
     problem_dir = Path(problem_dir)
     workdir = Path(workdir)
     report = Report()
+
+    def add(check):
+        report.checks.append(check)
+        if on_check is not None:
+            on_check(check)
+        return check
 
     for filename in GENERATED_FILES:
         path = problem_dir / filename
@@ -96,9 +108,9 @@ def run_checks(problem_dir, spec, workdir):
             continue
         try:
             compile(path.read_text(encoding="utf-8"), str(path), "exec")
-            report.checks.append(Check("%s compiles" % filename, True))
+            add(Check("%s compiles" % filename, True))
         except SyntaxError as exc:
-            report.checks.append(Check("%s compiles" % filename, False,
+            add(Check("%s compiles" % filename, False,
                                        "SyntaxError at line %s: %s" % (exc.lineno, exc.msg)))
     if not report.ok:
         return report
@@ -106,18 +118,18 @@ def run_checks(problem_dir, spec, workdir):
     try:
         problem = Problem(problem_dir, workdir / "selfcheck")
     except ProblemError as exc:
-        report.checks.append(Check("problem folder loads", False, str(exc)))
+        add(Check("problem folder loads", False, str(exc)))
         return report
-    report.checks.append(Check("meta.json loads", True, problem.limits_text()))
+    add(Check("meta.json loads", True, problem.limits_text()))
 
     for index, sample in enumerate(spec.samples, 1):
         valid, why = problem.validate(sample["input"])
-        report.checks.append(Check("sample %d accepted by validator" % index, valid, why))
+        add(Check("sample %d accepted by validator" % index, valid, why))
         if not valid:
             continue
         oracle = problem.oracle(sample["input"])
         if oracle.status != "ok":
-            report.checks.append(Check("sample %d answered by brute.py" % index, False,
+            add(Check("sample %d answered by brute.py" % index, False,
                                        "brute.py did not finish cleanly (%s)%s"
                                        % (oracle.status,
                                           (": " + _truncate(oracle.stderr)) if oracle.stderr else "")))
@@ -128,7 +140,7 @@ def run_checks(problem_dir, spec, workdir):
             detail = ("official answer is %r, brute.py printed %r%s"
                       % (_truncate(sample["output"], 120), _truncate(oracle.stdout, 120),
                          (" (" + note + ")") if note else ""))
-        report.checks.append(Check("sample %d answered by brute.py" % index, same, detail))
+        add(Check("sample %d answered by brute.py" % index, same, detail))
 
     plan = build_plan(problem)
     for shape in plan:
@@ -137,16 +149,16 @@ def run_checks(problem_dir, spec, workdir):
         try:
             text, _ = problem.generate(shape.name, seed)
         except ProblemError as exc:
-            report.checks.append(Check(label, False, _truncate(exc)))
+            add(Check(label, False, _truncate(exc)))
             continue
         valid, why = problem.validate(text)
         if not valid:
-            report.checks.append(Check(label, False,
+            add(Check(label, False,
                                        "the input it printed is not valid: %s" % why))
             continue
         oracle = problem.oracle(text)
         ok = oracle.status == "ok"
-        report.checks.append(Check(label, ok,
+        add(Check(label, ok,
                                    "" if ok else "brute.py failed on that input (%s)"
                                    % oracle.status))
 
@@ -156,7 +168,7 @@ def run_checks(problem_dir, spec, workdir):
                                 "expected": sample["output"], "got": sample["output"],
                                 "kind": "wrong_answer", "shape": "sample", "seed": 0,
                                 "solution": "(sample)"})
-        report.checks.append(Check("explain.py runs", bool(text),
+        add(Check("explain.py runs", bool(text),
                                    "" if text else "it printed nothing"))
 
     return report

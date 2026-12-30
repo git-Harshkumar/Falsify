@@ -7,6 +7,10 @@
     GET  /api/results/{slug}          a finished result, for its permalink
     GET  /r/{slug}                    the share page (the built web app)
 
+    GET  /api/custom/limits           can this server build a suite, and at what caps
+    POST /api/custom/problems         statement + samples -> a generated problem
+    GET  /api/custom/problems/{id}    that generation's progress, then the problem
+
 Run it:
 
     python -m api.app                 # 127.0.0.1:8000, serves web/dist if built
@@ -29,6 +33,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse  # n
 from pydantic import BaseModel, Field                     # noqa: E402
 
 from judgekit import sandbox as sandbox_mod               # noqa: E402
+from .custom import CustomError                            # noqa: E402
 from .service import (Busy, RateLimited, Service, Settings,  # noqa: E402
                       StatementNotEnabled, LANGUAGES)
 
@@ -55,6 +60,11 @@ class RunOptions(BaseModel):
     max_tests: int | None = None
     time_limit_ms: int | None = None
     timing_points: int | None = None
+
+
+class CustomProblemRequest(BaseModel):
+    statement: str | None = None
+    samples: list | None = None
 
 
 class RunRequest(BaseModel):
@@ -89,12 +99,12 @@ def health():
 
 @app.get("/api/problems")
 def problems():
-    return {"problems": service.catalog}
+    return {"problems": service.all_problems()}
 
 
 @app.get("/api/problems/{problem_id}/examples")
 def problem_examples(problem_id: str):
-    if problem_id not in service.problems:
+    if service.describe(problem_id) is None:
         return JSONResponse(status_code=404, content={"error": "not_found",
                                                       "message": "no such problem"})
     from .catalog import examples as load_examples
@@ -160,6 +170,43 @@ def get_report(slug: str):
     if found is None:
         return PlainTextResponse("no such result", status_code=404)
     return found["result"].get("report_text", "")
+
+
+# ------------------------------------------------------- custom problems
+@app.get("/api/custom/limits")
+def custom_limits():
+    """The caps, the usage, and whether the suite builder can run at all."""
+    return service.custom.limits()
+
+
+@app.post("/api/custom/problems", status_code=201)
+def create_custom_problem(payload: CustomProblemRequest, request: Request):
+    client = _client(request)
+    try:
+        service.guard(client, "request")
+    except RateLimited as exc:
+        return JSONResponse(status_code=429,
+                            content={"error": "rate_limited", "message": exc.message},
+                            headers={"Retry-After": str(exc.retry_after)})
+    try:
+        job = service.custom.create(payload.statement, payload.samples, client)
+    except CustomError as exc:
+        headers = {"Retry-After": str(exc.retry_after)} if exc.retry_after else None
+        return JSONResponse(status_code=exc.status,
+                            content={"error": exc.code, "message": exc.message},
+                            headers=headers)
+    return {"id": job.id, "status": job.status, "cache": job.cache or None,
+            "problem": job.problem.catalog() if job.problem else None,
+            "poll": "/api/custom/problems/%s" % job.id}
+
+
+@app.get("/api/custom/problems/{job_id}")
+def get_custom_problem(job_id: str, after: int = 0):
+    job = service.custom.get_job(job_id)
+    if job is None:
+        return JSONResponse(status_code=404, content={
+            "error": "not_found", "message": "no such generation; it may have expired"})
+    return job.public(after=after)
 
 
 # ------------------------------------------------------------------ the site

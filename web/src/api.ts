@@ -1,4 +1,13 @@
-import type { Example, Health, Problem, Run, SharedResult } from "./types";
+import type {
+  CustomJob,
+  Example,
+  Health,
+  Problem,
+  Run,
+  Sample,
+  SharedResult,
+  StatementRuns,
+} from "./types";
 
 // Empty means "same origin": the API serves this build in production-single-origin
 // and the Vite dev server proxies /api to it. On Vercel, set VITE_API_BASE.
@@ -51,6 +60,14 @@ export const api = {
   }),
   run: (id: string, after = 0) =>
     call<Run>(`/api/runs/${encodeURIComponent(id)}?after=${after}`),
+  customLimits: () => call<StatementRuns>("/api/custom/limits"),
+  createCustom: (body: { statement: string; samples: Sample[] }) =>
+    call<{ id: string; status: string; cache: string | null; problem: Problem | null }>(
+      "/api/custom/problems",
+      { method: "POST", body: JSON.stringify(body) },
+    ),
+  customJob: (id: string, after = 0) =>
+    call<CustomJob>(`/api/custom/problems/${encodeURIComponent(id)}?after=${after}`),
   result: (slug: string) =>
     call<SharedResult>(`/api/results/${encodeURIComponent(slug)}`),
 };
