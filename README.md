@@ -95,7 +95,8 @@ The landing page, the plan running, and a share page:
 | the CLI | Python 3.9 or newer, nothing to install |
 | the API | Python 3.10 or newer, `pip install -r api/requirements.txt` |
 | the web app | Node 18 or newer, `npm install` |
-| `.cpp` solutions | `g++` on PATH (MinGW-w64 on Windows) |
+| `.cpp` solutions | `g++` on PATH (MinGW-w64 on Windows). The API's docker jail brings
+its own `g++`, so a server needs none |
 | running submissions on a server | Docker, or Linux with bubblewrap |
 
 ## How the pieces fit
@@ -594,6 +595,20 @@ matter: a real class-only LeetCode submission and the same logic with a
 hand-written `main` must both come back with `2 1 qszd tioc`. Same counterexample,
 same words, with and without the wrapper.
 
+## The tests
+
+    python -m unittest discover -s tests -v      # 30 tests, no Docker needed
+
+`demo.py` runs the CLI in subprocesses; these run the parts a subprocess cannot
+reach. `tests/test_sandbox_paths.py` builds the docker argv for a Windows run
+directory, a POSIX one and one with a space, and asserts the same three things
+each time: the mount is `-v <host>:/work`, the working directory is `/work`, and
+no host path appears anywhere in the command the container is given. It also
+checks that a host path the container could not see is refused by name, that the
+generated wrapper names its source relatively, that `bwrap` still runs the whole
+pipeline, and - through `tests/fake_docker.py`, which applies the mount and maps
+the container's paths back - that a class-only submission compiles and runs.
+
 ## The web app, in depth
 
 Nothing about the search, the minimisation, the timing stage or the verdicts is
@@ -618,10 +633,31 @@ from strangers, so the API adds a real one (`judgekit/sandbox.py`), chosen by
 | `local` | nothing. Exactly the CLI's behaviour | only when `JUDGE_ALLOW_UNSANDBOXED=1` |
 | `auto` (default) | docker, else bwrap, else refuse | development |
 
-The `docker` backend is written and reviewed but has never been executed: the
-machine this was built on has no Docker daemon. Every claim above was tested
-against `bwrap`. On a Docker host, check that `/api/health` reports `docker`
-before you trust a run.
+The `docker` backend mounts the run directory at one fixed path, `/work`, and
+that is the only directory the container sees. Every path in the command is
+translated before it goes in - the submission, the generated wrapper, the
+compiled binary, the interpreter - and the host path itself appears once, in the
+`-v` argument, which is the one place the Docker client wants one. Nothing in the
+container's view depends on where the host keeps the run directory, which is why
+the same code works when that directory is `D:\Falsify\api\var\runs\r_abc`.
+
+The first version of this backend did not do that: it also used the run directory
+as the container's working directory and as the mount destination, so on Docker
+Desktop for Windows every run died with
+
+    the working directory 'D:\Falsify\api\var\runs\r_x' is invalid,
+    it needs to be an absolute path
+
+and a class-only submission had a second wall behind it, because the generated
+wrapper included its source by absolute host path.
+
+What is still unproven here: that a container starts. The machine this was built
+on has no Docker daemon, so no `docker run` was ever executed. What is tested
+instead, with no daemon: the argv (`tests/`, 30 tests) and, through a stand-in
+that applies the one mount and runs the command with the container's paths mapped
+back to the host, a real class-only C++ submission compiling and running. The
+`bwrap` backend was exercised for real, end to end, on the same pipeline. On a
+Docker host, check that `/api/health` reports `docker` before you trust a run.
 
 If no jail is available the API **refuses to execute**: `POST /api/runs` answers
 503 `sandbox_unavailable`, `/api/health` reports `ready:false` with the reason,
@@ -754,6 +790,7 @@ repo is that service, and it does not run a submission on the host: see
 
     judge.py                 the CLI
     demo.py                  the demo and the acceptance suites
+    tests/                   the docker backend's argv, and the jail, with no daemon
     judgekit/
       cli.py                 the five commands, one target resolver, dispatch
       engine.py              one run as a stream of events, shared by the CLI and the API

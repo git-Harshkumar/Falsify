@@ -1,3 +1,62 @@
+# Fix: the docker jail, on Windows
+
+Found by running it, not by reading it. On Docker Desktop for Windows every
+submission through the API failed before the container started:
+
+    cannot run D:\Falsify\api\var\runs\r_x\solution.cpp:
+    compile failed: docker: Error response from daemon: the working directory
+    'D:\Falsify\api\var\runs\r_x' is invalid, it needs to be
+    an absolute path
+
+`judgekit/sandbox.py` gave the host run directory to the container three times -
+as the mount destination, as `--workdir`, and inside the command - and a Linux
+engine cannot open `D:\...`. This machine has no Docker daemon, which is exactly
+why the first version shipped with it.
+
+## One mount, one path
+
+The run directory is mounted at `/work`, and that is the only directory the
+container sees. `container_command()` is the single place a host path becomes a
+container path: it maps anything under the run directory, renames a host compiler
+or interpreter to the name the image has (`C:\msys64\mingw64\bin\g++.exe` -> `g++`,
+`python.exe` -> `python3`), and refuses a host path that is neither - by name,
+instead of handing the container a path it cannot open. The host path itself
+appears once, in `-v`, which is the one place the Docker client expects one.
+`docker_argv()` is the whole construction as a pure function, so the argv can be
+tested with no daemon.
+
+## Two more host paths, found by asking the same question twice
+
+* The generated wrapper named its source absolutely
+  (`#include "D:/Falsify/api/var/runs/r_x/solution.cpp"`), so a class-only
+  submission would have failed to compile even after the mount was fixed. A
+  source inside the run directory is now named relatively, resolved against the
+  wrapper itself, so the pair works wherever that directory is mounted. A source
+  outside it - the CLI's layout, a solution in the repo and a wrapper in a temp
+  directory - stays absolute: a relative climb out of a temp directory does not
+  survive a jail that shadows `/tmp`.
+* `build_program()` required a `g++` on the host even when the compile was going
+  to happen in a container that has one. A jail that provides a tool now says so
+  (`Sandbox.tools`) and the host lookup is skipped.
+
+## Verified
+
+* `tests/`: 30 tests, no daemon. Windows, POSIX and spaced run directories;
+  `-v <host>:/work`; `--workdir /work`; no host path anywhere in the container
+  command; a path outside the mount refused by name; a class-only submission
+  compiled and run through that argv, with `tests/fake_docker.py` applying the
+  mount and mapping the container's paths back.
+* `demo.py`: 48/48, unchanged.
+* the API end to end with `JUDGE_SANDBOX=local`: health ready, a wrong C++
+  submission convicted, a correct one cleared, a wrong Python one convicted, and
+  503 `sandbox_unavailable` when `JUDGE_SANDBOX=docker` names a daemon that is
+  not there.
+* `bwrap`: argv unchanged, and it still runs the whole pipeline - a wrong
+  class-only submission convicted, the fixed one cleared, inside the jail.
+
+Still not verified, and cannot be from here: that a container starts. No Docker
+daemon was available to this build.
+
 # v1.2 - the website, and a real jail
 
 React + Vite + TypeScript on the front, FastAPI on the back, and the back calls

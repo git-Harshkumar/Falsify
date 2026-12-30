@@ -198,6 +198,17 @@ def run_command(cmd, input_text, timeout_ms, workdir, output_limit=DEFAULT_OUTPU
     return RunResult("ok", out, err, proc.returncode, elapsed)
 
 
+def _jail_tool(wrap, name):
+    """Whether the jail itself provides a tool, so this host need not.
+
+    A container brings its own python3 and g++, and the command it is given is
+    resolved inside it. So a host without a C++ compiler can still compile in a
+    container - which is the point of the docker backend - and asking the host
+    first would refuse a run the jail could do.
+    """
+    return name in getattr(wrap, "tools", ())
+
+
 def build_program(source, cache_dir, problem=None, wrap=None):
     """Turn a solution file into a command line. Returns (cmd, kind, note, wrapper).
 
@@ -223,8 +234,11 @@ def build_program(source, cache_dir, problem=None, wrap=None):
 
     compiler = shutil.which("g++") or shutil.which("clang++")
     if not compiler:
-        return None, "c++", ("no C++ compiler on PATH. Install MinGW-w64 (or use a .py "
-                             "solution), then run this again."), plan
+        if _jail_tool(wrap, "g++"):
+            compiler = "g++"          # the jail has one; wrap() names it there
+        else:
+            return None, "c++", ("no C++ compiler on PATH. Install MinGW-w64 (or use a "
+                                 ".py solution), then run this again."), plan
     cache_dir = Path(cache_dir)
     cache_dir.mkdir(parents=True, exist_ok=True)
     digest = hashlib.sha256(target.read_bytes()).hexdigest()[:16]
