@@ -101,7 +101,7 @@ class Settings:
 
     @property
     def model(self):
-        return os.environ.get("JUDGE_MODEL", "gemini-2.5-flash")
+        return os.environ.get("JUDGE_MODEL", "gemini-3.8-flash")
 
     def suite_builder(self):
         """Can this deployment generate a suite, and if not, exactly why not.

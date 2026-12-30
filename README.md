@@ -623,16 +623,18 @@ keep it behind auth.
 
 ## Wiring in Gemini with your own key
 
-**No key ships with this, nothing here calls a paid API, and the adapter has
-never been executed.** Treat it as unverified code and expect to debug the first
-call. Every test in this build runs on recorded replies through the stub
-provider.
+**No key ships with this, and the test suite makes no paid API calls.** The live
+adapter is unverified against a real key, so expect to debug the first live call.
+Generation tests use recorded replies through the stub provider; retry tests mock
+Gemini's HTTP responses.
 
 1. Get a key from Google AI Studio. Put it in a file called `.env` next to
-   `judge.py`, which is read automatically and is gitignored:
+   `judge.py`, which is read automatically and is gitignored. The API reads the
+   same project-root `.env` with either `python -m api.app` or
+   `uvicorn api.app:app`; real environment variables still win over the file.
 
        GEMINI_API_KEY=your-key
-       JUDGE_MODEL=gemini-2.5-flash
+       JUDGE_MODEL=gemini-3.8-flash
 
    `.env.example` is there to copy. A real environment variable always wins over
    the file, so this also works if you prefer the shell:
@@ -648,13 +650,15 @@ provider.
 3. Read `problems/pair_sum_gen/generated/manifest.json` before trusting it: it
    records the provider, the accepted attempt and every check that ran.
 
-`JUDGE_MODEL` overrides the model name (default `gemini-2.5-flash`). The request
+`JUDGE_MODEL` overrides the model name (default `gemini-3.8-flash`). The request
 is one `POST` to `.../v1beta/models/<model>:generateContent` with
 `x-goog-api-key`, `temperature: 0.2` and `responseMimeType: application/json`,
-through `urllib` from the standard library. Cost: one request per attempt, three
-attempts maximum.
+through `urllib` from the standard library. A suite build permits up to three
+model attempts; transient 429/5xx or network/timeout failures get up to three
+upstream tries within the provider timeout. If `gemini-3.8-flash` is unavailable
+on your key's tier, `gemini-3.5-flash-lite` is a cheaper alternative.
 
-### The stub provider (what every test runs on)
+### The stub provider (what the generation tests run on)
 
 `--provider stub --stub DIR` replays recorded replies. No network, no key, no
 spend.

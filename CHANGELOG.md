@@ -1,3 +1,11 @@
+# Fix: API environment loading and Gemini model default
+
+The API now loads `.env` before constructing settings, matching the CLI while
+preserving environment-variable precedence. The default Gemini model is updated
+to `gemini-3.8-flash`, with `gemini-3.5-flash-lite` noted as a cheaper fallback.
+Transient Gemini 429/5xx and network/timeout failures now retry within a bounded
+provider timeout; client errors still fail immediately.
+
 # Custom problems: paste a statement, get a suite
 
 The workbench could judge six bundled problems and nothing else. The CLI could

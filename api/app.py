@@ -27,6 +27,11 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+import judgekit.dotenv                              # noqa: E402
+
+# Match the CLI; the loader defaults to preserving real environment variables.
+judgekit.dotenv.load_env(ROOT)
+
 from fastapi import FastAPI, Request                      # noqa: E402
 from fastapi.middleware.cors import CORSMiddleware        # noqa: E402
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse  # noqa: E402

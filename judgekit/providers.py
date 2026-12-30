@@ -3,10 +3,9 @@
     Provider.complete(prompt, attempt) -> reply text
 
   StubProvider    returns a recorded reply from a fixture folder. No network, no
-                  key, no spend. This is what every test in this build runs on.
-  GeminiProvider  the real thing, written but NEVER executed here: it refuses
-                  unless GEMINI_API_KEY is set in the environment, and this build
-                  ships no key. Read the README before you point it at your own.
+                  key, no spend. Generation tests use this provider.
+  GeminiProvider  the real thing. Tests mock its HTTP transport; no live API call
+                  or paid key is used by the test suite.
 
 Nothing else in judgekit talks to a network. The search, the minimiser and the
 verdict never see a model.
@@ -14,13 +13,20 @@ verdict never see a model.
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
+import socket
+import time
 from pathlib import Path
+
+_sleep = time.sleep
 
 
 class ProviderError(Exception):
-    pass
+    def __init__(self, message, status=None):
+        super().__init__(message)
+        self.status = status
 
 
 class Provider:
@@ -120,8 +126,8 @@ GEMINI_ENDPOINT = ("https://generativelanguage.googleapis.com/v1beta/models/"
 
 
 class GeminiProvider(Provider):
-    """Real model call. UNVERIFIED in this build: it has never been executed here,
-    because that needs a paid key and this build spends nothing.
+    """Real model call. Live API behavior is unverified here: tests mock the HTTP
+    transport, and the test suite makes no paid request.
 
     To use it you need a Gemini API key of your own in the environment:
 
@@ -140,7 +146,7 @@ class GeminiProvider(Provider):
                 "GEMINI_API_KEY is not set. This build ships no key and calls no paid "
                 "API; see the README for the two lines that wire your own key in, or "
                 "run with --provider stub to use the recorded fixtures.")
-        self.model = model or os.environ.get("JUDGE_MODEL", "gemini-2.5-flash")
+        self.model = model or os.environ.get("JUDGE_MODEL", "gemini-3.8-flash")
         self.timeout = timeout
 
     def complete(self, prompt, attempt):
@@ -155,14 +161,65 @@ class GeminiProvider(Provider):
         request = urllib.request.Request(
             GEMINI_ENDPOINT.format(model=self.model), data=body, method="POST",
             headers={"Content-Type": "application/json", "x-goog-api-key": self.key})
-        try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:
-                payload = json.loads(response.read().decode("utf-8"))
-        except urllib.error.HTTPError as exc:
-            detail = exc.read().decode("utf-8", "replace")[:500]
-            raise ProviderError("Gemini returned HTTP %s: %s" % (exc.code, detail))
-        except Exception as exc:
-            raise ProviderError("the Gemini call failed: %s" % exc)
+
+        # Three upstream tries share the configured timeout. Backoff is capped at
+        # three seconds total (one, then two seconds at the default timeout).
+        budget = max(0.001, float(self.timeout))
+        deadline = time.monotonic() + budget
+        backoff_total = min(3.0, budget * 0.1)
+        delays = (backoff_total / 3.0, backoff_total * 2.0 / 3.0)
+        last_message = "the Gemini call failed"
+        last_status = None
+        payload = None
+
+        for request_attempt in range(1, 4):
+            remaining = deadline - time.monotonic()
+            delay_reserve = sum(delays[request_attempt - 1:])
+            tries_left = 4 - request_attempt
+            request_timeout = (remaining - delay_reserve) / tries_left
+            if request_timeout <= 0:
+                break
+            try:
+                with urllib.request.urlopen(request, timeout=request_timeout) as response:
+                    payload = json.loads(response.read().decode("utf-8"))
+                break
+            except urllib.error.HTTPError as exc:
+                detail = exc.read().decode("utf-8", "replace")[:500]
+                last_status = exc.code
+                last_message = "Gemini returned HTTP %s: %s" % (exc.code, detail)
+                retryable = exc.code == 429 or 500 <= exc.code <= 599
+            except (urllib.error.URLError, http.client.HTTPException, socket.timeout,
+                    TimeoutError, ConnectionError, OSError) as exc:
+                last_status = None
+                last_message = "the Gemini call failed: %s" % exc
+                retryable = True
+            except Exception as exc:
+                raise ProviderError("the Gemini call failed: %s" % exc)
+
+            if not retryable:
+                raise ProviderError(last_message, status=last_status)
+            if request_attempt == 3:
+                status_text = ("HTTP %s" % last_status if last_status is not None
+                               else "network/timeout error")
+                raise ProviderError(
+                    "%s (after %d retries; last status %s)"
+                    % (last_message, request_attempt - 1, status_text),
+                    status=last_status)
+            delay = delays[request_attempt - 1]
+            if deadline - time.monotonic() <= delay:
+                status_text = ("HTTP %s" % last_status if last_status is not None
+                               else "network/timeout error")
+                raise ProviderError(
+                    "%s (retry skipped because the provider timeout budget was spent; "
+                    "last status %s)" % (last_message, status_text),
+                    status=last_status)
+            _sleep(delay)
+        if payload is None:
+            status_text = ("HTTP %s" % last_status if last_status is not None
+                           else "network/timeout error")
+            raise ProviderError(
+                "%s (retry budget ended; last status %s)" % (last_message, status_text),
+                status=last_status)
 
         candidates = payload.get("candidates") or []
         if not candidates:
