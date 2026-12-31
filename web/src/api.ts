@@ -2,6 +2,7 @@ import type {
   CustomJob,
   Example,
   Health,
+  ParsedPaste,
   Problem,
   Run,
   Sample,
@@ -61,7 +62,12 @@ export const api = {
   run: (id: string, after = 0) =>
     call<Run>(`/api/runs/${encodeURIComponent(id)}?after=${after}`),
   customLimits: () => call<StatementRuns>("/api/custom/limits"),
-  createCustom: (body: { statement: string; samples: Sample[] }) =>
+  parsePaste: (paste: string) =>
+    call<ParsedPaste>("/api/custom/parse", {
+      method: "POST",
+      body: JSON.stringify({ paste }),
+    }),
+  createCustom: (body: { statement: string; samples: Sample[] } | { paste: string }) =>
     call<{ id: string; status: string; cache: string | null; problem: Problem | null }>(
       "/api/custom/problems",
       { method: "POST", body: JSON.stringify(body) },

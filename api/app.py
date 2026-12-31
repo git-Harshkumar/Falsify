@@ -8,7 +8,8 @@
     GET  /r/{slug}                    the share page (the built web app)
 
     GET  /api/custom/limits           can this server build a suite, and at what caps
-    POST /api/custom/problems         statement + samples -> a generated problem
+    POST /api/custom/parse            a whole pasted problem -> what was read out of it
+    POST /api/custom/problems         statement + samples, or one paste -> a generated problem
     GET  /api/custom/problems/{id}    that generation's progress, then the problem
 
 Run it:
@@ -65,6 +66,10 @@ class RunOptions(BaseModel):
     max_tests: int | None = None
     time_limit_ms: int | None = None
     timing_points: int | None = None
+
+
+class PasteRequest(BaseModel):
+    paste: str = Field(..., max_length=40000)
 
 
 class CustomProblemRequest(BaseModel):
@@ -183,6 +188,21 @@ def get_report(slug: str):
 def custom_limits():
     """The caps, the usage, and whether the suite builder can run at all."""
     return service.custom.limits()
+
+
+@app.post("/api/custom/parse")
+def parse_custom_problem(payload: PasteRequest):
+    """Read a paste and say what it found, before anything is built or cached.
+
+    The same reading `POST /api/custom/problems` uses; this one only reports it, so the
+    form can show the samples and the conversion and let someone see that the reading is
+    wrong before it costs a generation.
+    """
+    try:
+        return service.custom.parse_paste(payload.paste)
+    except CustomError as exc:
+        return JSONResponse(status_code=exc.status,
+                            content={"error": exc.code, "message": exc.message})
 
 
 @app.post("/api/custom/problems", status_code=201)

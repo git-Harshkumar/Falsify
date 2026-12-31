@@ -1,5 +1,25 @@
 export type Sample = { input: string; output: string };
 
+/** One example as the paste had it, and as the checker will read it. */
+export type ParsedSample = {
+  where: string;
+  input: string;
+  output: string;
+  raw_input: string;
+  raw_output: string;
+  explanation: string;
+};
+
+/** What judgekit/paste.py read out of one pasted problem. */
+export type ParsedPaste = {
+  statement: string;
+  constraints: string[];
+  layout: string[];
+  notes: string[];
+  text_for_model: string;
+  samples: ParsedSample[];
+};
+
 export type Problem = {
   id: string;
   name: string;

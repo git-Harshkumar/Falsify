@@ -452,6 +452,23 @@ class CustomProblems:
         self.pool.submit(self._work, job)
         return job
 
+    def parse_paste(self, raw):
+        """What one paste reads as, or a CustomError naming what could not be read."""
+        try:
+            parsed = paste_module.parse(raw)
+        except paste_module.PasteError as exc:
+            raise CustomError("paste_unreadable", str(exc), status=422)
+        return {
+            "statement": parsed.statement,
+            "constraints": parsed.constraints,
+            "layout": parsed.layout,
+            "notes": parsed.notes,
+            "text_for_model": parsed.text_for_model(),
+            "samples": [{"where": s.where, "input": s.input, "output": s.output,
+                         "raw_input": s.raw_input, "raw_output": s.raw_output,
+                         "explanation": s.explanation} for s in parsed.samples],
+        }
+
     def create_from_paste(self, raw, client):
         """One pasted problem instead of a statement field and a samples field.
 
