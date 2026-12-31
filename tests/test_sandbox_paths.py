@@ -166,11 +166,19 @@ class PipelineArgvTest(unittest.TestCase):
     class Recording:
         tools = ()
 
-        def __init__(self):
+        def __init__(self, writes=True):
             self.calls = []
+            self.writes = writes
 
         def __call__(self, cmd):
             self.calls.append(list(cmd))
+            if self.writes and "-o" in cmd:
+                # a real compiler writes its output; a double that writes nothing
+                # is now a build failure, so the double has to behave like one
+                target = cmd[cmd.index("-o") + 1]
+                return [sys.executable, "-c",
+                        "import pathlib,sys; pathlib.Path(sys.argv[1]).write_bytes(b'MZ')",
+                        target]
             return [sys.executable, "-c", ""]      # a no-op that succeeds
 
     def setUp(self):
@@ -216,6 +224,26 @@ class PipelineArgvTest(unittest.TestCase):
         self.assertTrue(compile_argv[-1].startswith("/work/wrappers/"), compile_argv)
         self.assertEqual(run_argv, [compile_argv[compile_argv.index("-o") + 1]])
         self.assertEqual(run_argv[0], "/work/build/" + Path(cmd[0]).name)
+
+    def test_a_compiler_that_writes_nothing_is_a_build_error(self):
+        wrap = self.Recording(writes=False)
+        cmd, kind, note, plan = build_program(self.solution, self.run_dir / "build2",
+                                              self.problem, wrap=wrap)
+        self.assertIsNone(cmd, "there is no program to run")
+        self.assertIn("exited 0 but", note)
+        self.assertIn("no program to run", note)
+
+    def test_a_zero_byte_cached_build_is_rebuilt_not_trusted(self):
+        wrap = self.Recording()
+        cmd, kind, note, plan = build_program(self.solution, self.run_dir / "build3",
+                                              self.problem, wrap=wrap)
+        self.assertIsNotNone(cmd, note)
+        Path(cmd[0]).write_bytes(b"")           # a scanner emptied it after the fact
+        cmd2, kind2, note2, plan2 = build_program(self.solution, self.run_dir / "build3",
+                                                  self.problem, wrap=wrap)
+        self.assertIsNotNone(cmd2, note2)
+        self.assertEqual(len(wrap.calls), 2, "the empty file should have been rebuilt")
+        self.assertGreater(Path(cmd2[0]).stat().st_size, 0)
 
     def test_no_host_path_survives_into_the_container(self):
         cmd, calls = self.build()

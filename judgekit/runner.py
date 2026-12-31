@@ -180,9 +180,17 @@ def run_command(cmd, input_text, timeout_ms, workdir, output_limit=DEFAULT_OUTPU
                          detail="it never started: %r could not be run (%s)"
                                 % (run_cmd[0], exc.strerror or exc))
     except OSError as exc:
+        # Windows 193/216: the file is there but it is not a program Windows can load,
+        # which is what a zero-byte or half-written binary looks like. Saying so is the
+        # difference between "it would not start" and knowing the build is at fault.
+        hint = ""
+        if getattr(exc, "winerror", None) in (193, 216):
+            hint = (" - the file is there but Windows will not load it as a program "
+                    "(error %d), which a zero-byte or partly written binary also causes"
+                    % exc.winerror)
         return RunResult("runtime_error",
-                         detail="it never started: %r could not be run (%s)"
-                                % (run_cmd[0], exc.strerror or exc))
+                         detail="it never started: %r could not be run (%s)%s"
+                                % (run_cmd[0], exc.strerror or exc, hint))
 
     elapsed = int((time.monotonic() - started) * 1000)
     out = _read_capped(stdout_path, output_limit)
@@ -198,6 +206,14 @@ def run_command(cmd, input_text, timeout_ms, workdir, output_limit=DEFAULT_OUTPU
         return RunResult("runtime_error", out, err, proc.returncode, elapsed,
                          "exit code %s" % proc.returncode)
     return RunResult("ok", out, err, proc.returncode, elapsed)
+
+
+def _program_ready(exe):
+    """A built program is a file with something in it. Empty is not a build."""
+    try:
+        return exe.is_file() and exe.stat().st_size > 0
+    except OSError:
+        return False
 
 
 def _jail_tool(wrap, name):
@@ -245,6 +261,13 @@ def build_program(source, cache_dir, problem=None, wrap=None):
     cache_dir.mkdir(parents=True, exist_ok=True)
     digest = hashlib.sha256(target.read_bytes()).hexdigest()[:16]
     exe = cache_dir / (target.stem + "-" + digest + (".exe" if IS_WINDOWS else ""))
+    if exe.is_file() and not _program_ready(exe):
+        # A cached build with nothing in it is not a build. Trusting it is how a
+        # zero-byte .exe reaches the launcher.
+        try:
+            exe.unlink()
+        except OSError:
+            pass
     if not exe.is_file():
         cmd = [compiler, "-O2", "-std=c++17", "-pipe", "-o", str(exe), str(target)]
         if wrap is not None:
@@ -255,4 +278,19 @@ def build_program(source, cache_dir, problem=None, wrap=None):
             return None, "c++", "compile timed out after 120 s", plan
         if cp.returncode != 0:
             return None, "c++", "compile failed:\n" + (cp.stderr or "")[-2000:], plan
+        # Exit 0 is not the same as "a program was written". A scanner holding or
+        # quarantining the fresh .exe, a full disk, or a read-only cache leaves
+        # nothing or a partial file, and handing that path to the launcher is what
+        # produced Windows error 216 in the timing stage.
+        for _ in range(20):
+            if _program_ready(exe):
+                break
+            time.sleep(0.05)
+        if not _program_ready(exe):
+            return None, "c++", (
+                "the compiler exited 0 but %s %s, so there is no program to run. A virus "
+                "scanner holding a freshly written .exe, a full disk, or a read-only "
+                "cache does this; the launcher would only report that the file is not "
+                "compatible with Windows." % (exe, "was never written" if not exe.is_file()
+                                              else "is empty")), plan
     return [str(exe)], "c++", "", plan
