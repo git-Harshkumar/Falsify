@@ -93,6 +93,59 @@ def fail_block(problem, problem_arg, failure, final_text, expected, got, explana
     return "\n".join(lines)
 
 
+def _unique(pairs):
+    """The same reason is often recorded once per seed. Say it once."""
+    seen = []
+    for pair in pairs:
+        if pair not in seen:
+            seen.append(pair)
+    return seen
+
+
+def coverage_lines(search):
+    """What the suite could not express. A pass that stays silent about this is a false pass.
+
+    The generator samples the sizes it chose. The statement declares a maximum, and the
+    rewrites ask whether the answer survives a different orientation. Where either of those
+    could not be built, the verdict has to say so in the same breath as the pass, because
+    "no counterexample found" over a suite that never went there is not the same claim.
+    """
+    built = search.bounds_tried
+    missing = list(search.bounds_skipped)
+    rewrites = search.adversarial_tried
+    rewrites_missing = list(search.adversarial_skipped)
+    if not (built or missing or rewrites or rewrites_missing):
+        return []
+    lines = ["what the suite could not express:"]
+    if not missing:
+        lines.append("  declared bounds: %d built, every declared maximum among them" % built)
+    elif built:
+        lines.append("  declared bounds: %d built, %d the layout could not express:"
+                     % (built, len(missing)))
+    else:
+        lines.append("  declared bounds: none could be built, so nothing here tests the sizes")
+        lines.append("                   the statement declares:")
+    for label, why in _unique(missing)[:3]:
+        lines.append("    %s: %s" % (label, why))
+    if len(_unique(missing)) > 3:
+        lines.append("    ... and %d more" % (len(_unique(missing)) - 3))
+    if not rewrites_missing:
+        if rewrites:
+            lines.append("  rewrites       : %d answer-preserving rewrites, none skipped"
+                         % rewrites)
+        else:
+            lines.append("  rewrites       : none ran - this layout has no rewrite that keeps"
+                         " the answer")
+    else:
+        lines.append("  rewrites       : %d tried, %d skipped:"
+                     % (rewrites, len(rewrites_missing)))
+        for name, why in _unique(rewrites_missing)[:2]:
+            lines.append("    %s: %s" % (name, why))
+        if len(_unique(rewrites_missing)) > 2:
+            lines.append("    ... and %d more" % (len(_unique(rewrites_missing)) - 2))
+    return lines
+
+
 def pass_block(search, tests_run):
     lines = [RULE, "VERDICT: NO COUNTEREXAMPLE FOUND", RULE]
     lines.append("ran %d generated tests, oracle-checked every one of them." % tests_run)
@@ -105,6 +158,7 @@ def pass_block(search, tests_run):
     if search.errors:
         lines.append("%d test(s) could not be judged (oracle failure): %s"
                      % (len(search.errors), search.errors[0]))
+    lines.extend(coverage_lines(search))
     lines.append("")
     lines.append("this is evidence, not proof: the suite is finite, and it shares the")
     lines.append("oracle's blind spots. A bug the brute force also has, it cannot see.")

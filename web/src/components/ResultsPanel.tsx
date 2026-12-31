@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { Attempt, Problem, RunResult } from "../types";
 import type { RunState, RunView } from "../hooks/useRunner";
 import { KindBadge } from "./parts";
+import Coverage from "./Coverage";
 import DiffIO from "./DiffIO";
 
 // The results half of the workbench: a verdict you can read without scrolling,
@@ -135,13 +136,16 @@ export default function ResultsPanel({
         {result?.elapsed_s ? ` \u00b7 ${result.elapsed_s}s` : ""}
       </div>
       {d.verdict === "pass" ? (
-        <div className="explain">
-          <div className="h">this is evidence, not proof</div>
-          <div>
-            The suite is finite and it shares the oracle's blind spots. A bug the brute force
-            also has, it cannot see.
+        <>
+          <Coverage detail={d} />
+          <div className="explain">
+            <div className="h">this is evidence, not proof</div>
+            <div>
+              The suite is finite and it shares the oracle's blind spots. A bug the brute force
+              also has, it cannot see.
+            </div>
           </div>
-        </div>
+        </>
       ) : (
         <>
           <div className="input-label">smallest input that still breaks it</div>

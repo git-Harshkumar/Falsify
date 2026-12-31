@@ -3,6 +3,7 @@ import { api, ApiError } from "../api";
 import type { Fix, Harden, Hint, RunResult } from "../types";
 import type { RunState, RunView } from "../hooks/useRunner";
 import { KindBadge, CopyLink, ReportBlock, TimingTable } from "./parts";
+import Coverage from "./Coverage";
 import DiffIO from "./DiffIO";
 import PlanRows from "./PlanRows";
 
@@ -198,7 +199,6 @@ export default function Verdict({
 
   const pass = d.verdict === "pass";
   const found = d.found_by ? `found by ${d.found_by.shape} seed ${d.found_by.seed}` : "";
-
   return (
     <div className={`vb-band done ${pass ? "pass" : "fail"} ${docked ? "docked" : ""}`}>
       <div className={`vb-head ${docked ? "actions-only" : ""}`} key={run.status}>
@@ -244,6 +244,7 @@ export default function Verdict({
             <div className="mini-line">
               ran <b>{d.tests_run}</b> generated tests and oracle-checked every one of them
             </div>
+            <Coverage detail={d} />
             <div className="explain">
               <div className="h">this is evidence, not proof</div>
               <div>

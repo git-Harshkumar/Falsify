@@ -165,6 +165,8 @@ export type Detail = {
   tests_run: number;
   rejected: { shape: string; seed: number; reason: string }[];
   errors: string[];
+  bounds?: { tried?: number; skipped?: { input: string; why: string }[] };
+  adversarial?: { tried?: number; skipped?: { transform: string; why: string }[] };
   max_tests: number;
   verdict: "pass" | "fail";
   kind: string;

@@ -1,5 +1,6 @@
 import type { RunResult } from "../types";
 import { CopyLink, KindBadge, ReportBlock, TimingTable } from "./parts";
+import Coverage from "./Coverage";
 import DiffIO from "./DiffIO";
 
 function norm(text: string): string {
@@ -61,6 +62,7 @@ export default function ResultCard({
           <div className="mini-line">
             ran <b>{d.tests_run}</b> generated tests, oracle-checked every one of them
           </div>
+          <Coverage detail={d} />
           <div className="explain">
             <div className="h">this is evidence, not proof</div>
             <div>
