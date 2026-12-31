@@ -813,3 +813,53 @@ details.report pre { margin: 8px 0 0; }
   letter-spacing: 0.04em;
   text-transform: uppercase;
 }
+
+/* ---------------------------------------------------------------- layout + type system pass
+   One gutter, one spacing scale, one type scale across every page. No gradients. */
+:root {
+  --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px; --sp-5: 24px; --sp-6: 32px; --sp-7: 48px; --sp-8: 64px;
+  --gutter: clamp(16px, 4.5vw, 72px);
+  --fs-10: 10.5px; --fs-11: 11.5px; --fs-12: 12.5px; --fs-13: 13.5px; --fs-14: 14px; --fs-15: 15px;
+  --r-1: 8px; --r-2: 12px; --r-3: 16px;
+}
+
+.topbar { height: 68px; padding: 0 var(--gutter); gap: var(--sp-5); }
+.topnav { gap: var(--sp-1); margin-left: var(--sp-2); }
+.topright { gap: var(--sp-3); }
+
+.wb {
+  min-height: calc(100vh - 68px - var(--sp-6));
+  margin: var(--sp-5) var(--gutter) var(--sp-6);
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-3);
+  overflow: hidden;
+  background: var(--panel);
+}
+.wb-bar { padding: var(--sp-4) var(--sp-5); gap: var(--sp-4); min-height: 68px; }
+.wb-title .t { font-size: var(--fs-15); }
+.wb-title .s { font-size: var(--fs-11); }
+.wb-actions { gap: var(--sp-3); }
+.pane-head { padding: var(--sp-3) var(--sp-5); font-size: var(--fs-10); }
+.pane-body { padding: var(--sp-5); }
+.pane-body.flush { padding: 0; }
+.samples { margin-top: var(--sp-5); padding-top: var(--sp-4); }
+.sample { margin-bottom: var(--sp-4); }
+.wb-foot { padding: var(--sp-3) var(--sp-5); }
+
+.share-page { max-width: 1040px; margin: 0; padding: var(--sp-7) var(--gutter) var(--sp-8); }
+.share-page h1 { font-size: 34px; line-height: 1.15; margin: 0 0 var(--sp-2); }
+.proof { border-radius: var(--r-2); }
+.proof-body { padding: var(--sp-5); }
+
+/* the mobile shortcut row lost its flex rule when the landing was rewritten */
+.shortcut-inner { display: flex; gap: var(--sp-3); }
+
+@media (max-width: 1023px) {
+  .topbar { height: 60px; }
+  .wb { height: auto; min-height: 0; margin: var(--sp-4) var(--gutter) var(--sp-6); }
+  .wb-bar { padding: var(--sp-4); min-height: 0; }
+  .wb-actions { width: 100%; justify-content: flex-start; }
+  .pane-body { padding: var(--sp-4); }
+  .share-page { padding: var(--sp-5) var(--gutter) var(--sp-7); }
+  .share-page h1 { font-size: 26px; }
+}
