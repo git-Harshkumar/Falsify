@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, ApiError } from "../api";
-import type { Fix, Hint, RunResult } from "../types";
+import type { Fix, Harden, Hint, RunResult } from "../types";
 import type { RunState, RunView } from "../hooks/useRunner";
 import { KindBadge, CopyLink, ReportBlock, TimingTable } from "./parts";
 import DiffIO from "./DiffIO";
@@ -33,7 +33,8 @@ export default function Verdict({
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [hint, setHint] = useState<Hint | null>(null);
   const [fix, setFix] = useState<Fix | null>(null);
-  const [asking, setAsking] = useState<"hint" | "fix" | null>(null);
+  const [asking, setAsking] = useState<"hint" | "fix" | "harden" | null>(null);
+  const [harden, setHarden] = useState<Harden | null>(null);
   const [adviceError, setAdviceError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -70,6 +71,35 @@ export default function Verdict({
     } catch (e) {
       const err = e as ApiError;
       setAdviceError(err.message ?? String(e));
+    } finally {
+      setAsking(null);
+    }
+  }
+
+  async function askHarden() {
+    if (!run.id || asking) return;
+    setAsking("harden");
+    setAdviceError(null);
+    setHarden({ status: "running", round: 1, rounds: 5 });
+    try {
+      // Several model calls. The endpoint answers when it is over, so the round is read
+      // from the run while it works: a long hardening run is visible, not a spinner.
+      const first = await api.harden(run.id);
+      setHarden(first);
+      if (first.status === "running") {
+        for (let i = 0; i < 300; i += 1) {
+          await new Promise((r) => setTimeout(r, 1500));
+          const live = await api.run(run.id).catch(() => null);
+          const state = (live as { harden?: Harden } | null)?.harden;
+          if (state) {
+            setHarden(state);
+            if (state.status !== "running") return;
+          }
+        }
+      }
+    } catch (e) {
+      const err = e as ApiError;
+      setHarden({ status: "refused", reason: err.message ?? String(e), rounds: 5 });
     } finally {
       setAsking(null);
     }
@@ -254,8 +284,24 @@ export default function Verdict({
                 "Write a corrected solution"
               )}
             </button>
+            <button className="btn sm" type="button" onClick={askHarden}
+                    disabled={asking !== null || (harden !== null && harden.status !== "refused")}>
+              {asking === "harden" ? (
+                <>
+                  <span className="spin" /> hardening, round {harden?.round ?? 1} of{" "}
+                  {harden?.rounds ?? 5}
+                </>
+              ) : harden?.status === "survived" ? (
+                "hardened"
+              ) : harden?.status === "refused" ? (
+                "did not survive"
+              ) : (
+                "Harden it"
+              )}
+            </button>
             <span className="dim2 advice-cost">
-              each is one model call. A fix is run against this suite before it is shown;
+              a hint and a fix are one model call each; hardening is up to five, and nothing
+              runs until you press it. A fix is run against this suite before it is shown;
               that re-run is free.
             </span>
           </div>
@@ -290,6 +336,59 @@ export default function Verdict({
               <div className="dim2" style={{ marginTop: 6 }}>
                 {fix.note} &middot; written on attempt {fix.attempts} &middot; {fix.provider}
                 {fix.cached ? " · cached" : ""}
+              </div>
+            </div>
+          )}
+
+          {harden && harden.status === "running" && (
+            <div className="explain">
+              <div className="h">
+                hardening, round {harden.round ?? 1} of {harden.rounds ?? 5}
+              </div>
+              <div className="dim2">
+                attacking the current program with the declared bounds, the
+                answer-preserving rewrites and more seeds than a normal run, then asking
+                for a better answer when something breaks it.
+              </div>
+            </div>
+          )}
+
+          {harden && harden.status === "survived" && (
+            <div className="explain">
+              <div className="h">
+                survived everything we could throw at it{" "}
+                <span className="verified-badge">
+                  {harden.rounds === 1 ? "first attempt" : `${harden.rounds} rounds`}
+                </span>
+              </div>
+              <pre className="vb-code mono">{(harden.code ?? "").trim()}</pre>
+              <div className="dim2" style={{ marginTop: 6 }}>
+                not a proof of correctness - nothing here can establish that. What it
+                survived: {harden.coverage?.tests_run ?? 0} oracle-checked tests,{" "}
+                {harden.coverage?.bounds?.tried ?? 0} inputs built at the declared bounds
+                {(harden.coverage?.bounds?.skipped?.length ?? 0) > 0
+                  ? ` (${harden.coverage?.bounds?.skipped?.length} the layout could not express)`
+                  : ""}
+                ,{" "}
+                {harden.coverage?.rewrites?.tried ?? 0} answer-preserving rewrites, timed up
+                to{" "}
+                {(harden.coverage?.timing?.checked_up_to ?? []).filter(Boolean).join(", ") ||
+                  "no size"}
+                {harden.coverage?.timing?.limit_ms
+                  ? ` against a ${harden.coverage.timing.limit_ms} ms limit`
+                  : ""}
+                . Started from {harden.starting_from ?? "the submission"}.
+              </div>
+            </div>
+          )}
+
+          {harden && harden.status === "refused" && (
+            <div className="error-box">
+              <span className="t">DID NOT SURVIVE</span>
+              {harden.reason}
+              <div className="dim2" style={{ marginTop: 6 }}>
+                {harden.rounds ?? 5} rounds were tried and the last answer was still wrong.
+                Nothing is shown: the last attempt is not a solution we would hand you.
               </div>
             </div>
           )}

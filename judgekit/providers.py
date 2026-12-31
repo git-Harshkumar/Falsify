@@ -164,7 +164,11 @@ class StubProvider(Provider):
         is `fix.cpp`. Missing is an error that names the file to add, never an empty
         answer dressed up as one.
         """
-        path = self.dir / (role + suffix)
+        # a hardening round asks again and again, so a fixture may be per attempt:
+        # fix2.cpp for round 2, fix.cpp for any round that has no file of its own
+        path = self.dir / (role + str(attempt) + suffix)
+        if not path.is_file():
+            path = self.dir / (role + suffix)
         if not path.is_file():
             raise ProviderError(
                 "the stub folder %s has no %s%s, so there is no recorded %s to replay. "

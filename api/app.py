@@ -159,6 +159,21 @@ def create_run(payload: RunRequest, request: Request):
             "poll": "/api/runs/%s" % run.id}
 
 
+@app.post("/api/runs/{run_id}/harden")
+def harden_run(run_id: str, request: Request):
+    """Attack the fix (or the submission) until it survives, and say what it survived.
+
+    Several model calls, so nothing happens until this is asked for. The run's `harden`
+    field carries the progress: round N of 5 while it runs, then "survived" with the list
+    of attacks, or "refused" with the input that killed the last attempt.
+    """
+    try:
+        return service.harden(run_id, client=_client(request))
+    except AdviceUnavailable as exc:
+        return JSONResponse(status_code=exc.status,
+                            content={"error": "harden_unavailable", "message": exc.message})
+
+
 @app.get("/api/runs/{run_id}")
 def get_run(run_id: str, after: int = 0):
     run = service.get(run_id)

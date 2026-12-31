@@ -208,6 +208,7 @@ class Run:
     seq: int = 0
     hint: object = None            # cached: asking twice costs one model call
     fix: object = None             # cached: and only ever holds a verified program
+    harden: object = None          # the attack log, then "survived" or "refused"
 
     def add(self, event):
         self.seq += 1
@@ -230,9 +231,16 @@ class Run:
             "result": self.result,
             "hint": self.hint,
             "fix": self.fix,
+            "harden": self.harden,
             "error": self.error,
             "queue": None,
         }
+
+
+# a hardening run attacks, then asks for a better answer, up to this many times
+HARDEN_ROUNDS = 5
+# and it searches harder than a normal run before it calls something "survived"
+HARDEN_TESTS = 90
 
 
 class AdviceUnavailable(Exception):
@@ -646,6 +654,126 @@ class Service:
                        "provider": provider.describe(),
                        "at": datetime.now().astimezone().isoformat(timespec="seconds")}
             return dict(run.fix, cached=False)
+
+    def harden(self, run_id, client="?"):
+        """Attack a solution until it survives everything, or refuse and say what killed it.
+
+        This is not a proof and the answer never claims to be one: it says which attacks
+        were run and that the program survived them. Starting point is the verified fix
+        when there is one, otherwise the submission itself.
+        """
+        run = self.get(run_id)
+        if run is None:
+            raise AdviceUnavailable("no such run", status=404)
+        with self.lock:
+            if run.harden is not None and run.harden.get("status") in ("survived", "refused"):
+                return dict(run.harden, cached=True)
+            if run.harden is not None and run.harden.get("status") == "running":
+                return dict(run.harden)
+            run.harden = {"status": "running", "round": 0, "rounds": HARDEN_ROUNDS,
+                          "attempts": [], "started": datetime.now().astimezone()
+                          .isoformat(timespec="seconds")}
+        failure = self._failure(run)
+        if failure is None:
+            with self.lock:
+                run.harden = None
+            raise AdviceUnavailable(
+                "this run has no counterexample: the solution was not convicted, so there "
+                "is nothing to harden against yet.")
+        problem_dir = self.problem_dir(run.problem_id)
+        if problem_dir is None:
+            with self.lock:
+                run.harden = None
+            raise AdviceUnavailable(self._missing_problem_message(run.problem_id), status=409)
+        provider = self._advice_provider()
+        with self.lock:
+            fixed = (run.fix or {})
+            code = fixed.get("code") if fixed.get("status") == "verified" else run.code
+            starting_from = "the verified fix" if fixed.get("status") == "verified" else "the submission"
+
+        previous = None
+        for round_number in range(1, HARDEN_ROUNDS + 1):
+            with self.lock:
+                if run.harden is not None:
+                    run.harden["round"] = round_number
+            attack = self._attack(run, problem_dir, code)
+            with self.lock:
+                if run.harden is not None:
+                    run.harden["attempts"].append({
+                        "round": round_number, "cleared": attack["cleared"],
+                        "note": attack["note"], "coverage": attack["coverage"]})
+            if attack["cleared"]:
+                result = {"status": "survived", "code": code, "language": run.language,
+                          "rounds": round_number, "starting_from": starting_from,
+                          "coverage": attack["coverage"], "provider": provider.describe(),
+                          "at": datetime.now().astimezone().isoformat(timespec="seconds")}
+                with self.lock:
+                    run.harden = result
+                return dict(result, cached=False)
+            previous = attack["reason"]
+            try:
+                reply = provider.complete_text(
+                    advice.fix_prompt(failure, previous), round_number, role="fix",
+                    suffix=advice.suffix_for(run.language))
+            except ProviderError as exc:
+                raise AdviceUnavailable("the model call failed: %s" % exc)
+            candidate = advice.extract_code(reply, run.language)
+            if not candidate:
+                previous = ("Your reply held no fenced code block, so there was nothing to "
+                            "run. Return the whole file inside one fenced block.")
+                continue
+            code = candidate
+
+        result = {"status": "refused", "reason": previous, "rounds": HARDEN_ROUNDS,
+                  "starting_from": starting_from, "provider": provider.describe(),
+                  "at": datetime.now().astimezone().isoformat(timespec="seconds")}
+        with self.lock:
+            run.harden = result
+        return dict(result, cached=False)
+
+    def _attack(self, run, problem_dir, code):
+        """Every attack the harness has, against one candidate program."""
+        settings = self.settings
+        run_dir = Path(tempfile.mkdtemp(prefix="harden-", dir=str(settings.runs_dir)))
+        try:
+            problem = Problem(problem_dir, run_dir)
+            box = sandbox_mod.make(run_dir, settings.backend)
+            source = run_dir / ("harden" + advice.suffix_for(run.language))
+            source.write_text(code, encoding="utf-8")
+            options = CheckOptions(
+                time_limit_ms=run.options.get("time_limit_ms"),
+                max_tests=max(settings.max_tests, HARDEN_TESTS), minimise=True,
+                timing=True, timing_points=3, budget_s=settings.run_budget_s)
+            result = run_check(problem, source, options, wrap=box.wrap)
+            detail = result.detail or {}
+            timing = detail.get("timing") or {}
+            coverage = {
+                "tests_run": result.tests_run,
+                "bounds": detail.get("bounds") or {},
+                "rewrites": detail.get("adversarial") or {},
+                "timing": {"verdict": timing.get("verdict"),
+                           "checked_up_to": [p.get("n") for p in (timing.get("points") or [])
+                                             if p.get("status") == "ok"]},
+                "limit_ms": timing.get("limit_ms"),
+            }
+            if result.exit_code == 0:
+                return {"cleared": True, "coverage": coverage,
+                        "note": "survived %d tests" % result.tests_run}
+            if detail.get("verdict") == "fail":
+                reason = ("it is still wrong on this input:\n%s\nexpected: %s\ngot     : %s"
+                          % ((detail.get("counterexample") or "").strip(),
+                             (detail.get("expected") or "").strip(),
+                             (detail.get("got") or "").strip()))
+            else:
+                reason = ("the search cleared it but the timing stage did not: %s"
+                          % (timing.get("reason") or "too slow"))
+            return {"cleared": False, "coverage": coverage, "reason": reason,
+                    "note": reason.splitlines()[0][:160]}
+        except (BuildError, ProblemError, sandbox_mod.SandboxUnavailable) as exc:
+            reason = "it would not run: %s" % getattr(exc, "message", exc)
+            return {"cleared": False, "coverage": {}, "reason": reason, "note": reason}
+        finally:
+            shutil.rmtree(run_dir, ignore_errors=True)
 
     def _verify_fix(self, run, problem_dir, code):
         """Run the candidate fix against the same suite. Nothing is shown before this."""

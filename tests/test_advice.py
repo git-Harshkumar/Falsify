@@ -176,5 +176,86 @@ class CustomProblemAdviceTest(unittest.TestCase):
         self.assertIn("expected:", fix["reason"])
 
 
+CHEAT = """class Solution {
+public:
+    int findCenter(vector<vector<int>>& edges) {
+        return edges[0][0];
+    }
+};
+"""
+
+
+class HardenTest(unittest.TestCase):
+    """Attack the fix until it survives, and say exactly what it survived."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="harden-test-"))
+        self.addCleanup(shutil.rmtree, str(self.tmp), True)
+        self.stub = self.tmp / "stub"
+        shutil.copytree(str(ROOT / "stubs" / "star_graph"), str(self.stub))
+        for name in ("JUDGE_PROVIDER", "JUDGE_STUB_DIR", "GEMINI_API_KEY"):
+            self.addCleanup(os.environ.pop, name, None)
+        os.environ["JUDGE_PROVIDER"] = "stub"
+        os.environ["JUDGE_STUB_DIR"] = str(self.stub)
+        os.environ.pop("GEMINI_API_KEY", None)
+        settings = Settings()
+        settings.runs_dir = self.tmp / "runs"
+        settings.custom_dir = self.tmp / "custom"
+        settings.max_tests = 12
+        settings.run_budget_s = 120
+        self.service = Service(settings)
+
+    def _run(self):
+        run = self.service.create("star_graph", CHEAT, "cpp", {"timing": False},
+                                  client="test")
+        deadline = time.time() + 180
+        while run.status not in ("done", "error"):
+            if time.time() > deadline:
+                self.fail("the run did not finish: %s" % run.status)
+            time.sleep(0.05)
+        self.assertEqual(run.status, "done", run.error)
+        return run
+
+    def _fix_fixture(self, source, attempt=None):
+        name = "fix%d.cpp" % attempt if attempt else "fix.cpp"
+        (self.stub / name).write_text("```cpp\n" + source.strip() + "\n```\n",
+                                      encoding="utf-8")
+
+    def test_a_cheat_is_hardened_into_something_that_survives(self):
+        self._fix_fixture((ROOT / "solutions" / "star_graph_class_only_correct.cpp")
+                          .read_text(encoding="utf-8"))
+        run = self._run()
+        result = self.service.harden(run.id)
+        self.assertEqual(result["status"], "survived", result)
+        self.assertEqual(result["rounds"], 2, result)
+        self.assertEqual(result["starting_from"], "the submission")
+        self.assertIn("findCenter", result["code"])
+        coverage = result["coverage"]
+        self.assertGreater(coverage["tests_run"], 0)
+        self.assertIn("bounds", coverage)
+        self.assertIn("rewrites", coverage)
+
+    def test_a_model_that_never_gets_there_is_refused_with_the_killing_input(self):
+        self._fix_fixture(CHEAT)
+        run = self._run()
+        result = self.service.harden(run.id)
+        self.assertEqual(result["status"], "refused", result)
+        self.assertEqual(result["rounds"], 5)
+        self.assertIn("it is still wrong on this input", result["reason"])
+        self.assertIn("expected:", result["reason"])
+        self.assertNotIn("code", result)
+
+    def test_a_verified_fix_starts_from_there_and_survives_round_one(self):
+        self._fix_fixture((ROOT / "solutions" / "star_graph_class_only_correct.cpp")
+                          .read_text(encoding="utf-8"))
+        run = self._run()
+        fix = self.service.fix(run.id)
+        self.assertEqual(fix["status"], "verified", fix)
+        result = self.service.harden(run.id)
+        self.assertEqual(result["status"], "survived", result)
+        self.assertEqual(result["rounds"], 1, result)
+        self.assertEqual(result["starting_from"], "the verified fix")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

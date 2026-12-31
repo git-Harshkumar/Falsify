@@ -257,3 +257,23 @@ export type SharedResult = {
 };
 
 export type Example = { label: string; language: string; code: string };
+
+export type Harden = {
+  status: "running" | "survived" | "refused";
+  round?: number;
+  rounds?: number;
+  code?: string;
+  language?: string;
+  starting_from?: string;
+  reason?: string;
+  provider?: string;
+  at?: string;
+  attempts?: { round: number; cleared: boolean; note: string }[];
+  coverage?: {
+    tests_run?: number;
+    bounds?: { tried?: number; skipped?: { input: string; why: string }[] };
+    rewrites?: { tried?: number; skipped?: { transform: string; why: string }[] };
+    timing?: { verdict?: string | null; checked_up_to?: (number | null)[]; limit_ms?: number | null };
+  };
+  cached?: boolean;
+};
