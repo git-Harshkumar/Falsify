@@ -188,7 +188,7 @@ def _one_line(text, width=140):
     return line[:width]
 
 
-def _measure(problem, cmd, target_n, limit_ms, tag, seed=0, wrap=None):
+def _measure(problem, cmd, target_n, limit_ms, tag, seed=0, wrap=None, ran_ok=False):
     """Generate one legal input of about target_n, validate it, and time the run."""
     try:
         text, label = problem.generate("max_n", seed, n_cap=target_n)
@@ -212,12 +212,17 @@ def _measure(problem, cmd, target_n, limit_ms, tag, seed=0, wrap=None):
         note = first or run.detail or ("exit code %s" % run.exit_code
                                        if run.exit_code is not None
                                        else "it did not start and reported nothing")
+        if run.exit_code is None and "never started" in (run.detail or "") and ran_ok:
+            # The search ran this same program and it worked, so the file is not the
+            # problem: this launch is. Say that, instead of implying a broken build.
+            note += (" (the search ran this same program successfully, so the file is "
+                     "fine and this launch path is not the one it used)")
         return Point(target_n, n, run.elapsed_ms, "runtime_error", note)
     return Point(target_n, n, run.elapsed_ms, "ok")
 
 
 def measure_solution(problem, cmd, limit_ms=None, points=DEFAULT_POINTS, full=False,
-                     wrap=None):
+                     wrap=None, ran_ok=False):
     """Run the candidate alone at increasing sizes and decide what the timings imply."""
     limit = int(limit_ms or problem.time_limit_ms)
     n_max = int(problem.limits.get("n", {}).get("max", 0) or 0)
@@ -236,7 +241,8 @@ def measure_solution(problem, cmd, limit_ms=None, points=DEFAULT_POINTS, full=Fa
     # is measured against it, so interpreter start-up does not masquerade as work.
     floor = None
     for tiny in (n_min, max(2, n_min), 8, 32):
-        floor = _measure(problem, cmd, tiny, limit, "timing-floor", wrap=wrap)
+        floor = _measure(problem, cmd, tiny, limit, "timing-floor", wrap=wrap,
+                         ran_ok=ran_ok)
         if floor.status != "invalid":
             break
     if floor.status == "invalid":
@@ -263,7 +269,12 @@ def measure_solution(problem, cmd, limit_ms=None, points=DEFAULT_POINTS, full=Fa
 
     sizes = _ladder(n_max, n_min, max(2, points))
     for index, target in enumerate(sizes):
-        point = _measure(problem, cmd, target, limit, "timing-%d" % index)
+        # wrap=wrap matters: without it this point runs the program on the host,
+        # while the search and the floor above ran it inside the jail. A binary
+        # built by a Linux jail is not a Windows program, and the host says so
+        # (error 216) at the first point, every run.
+        point = _measure(problem, cmd, target, limit, "timing-%d" % index, wrap=wrap,
+                         ran_ok=ran_ok)
         result.points.append(point)
 
         if point.status in ("timeout", "output_limit", "runtime_error", "invalid"):

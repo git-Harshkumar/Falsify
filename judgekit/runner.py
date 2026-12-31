@@ -180,17 +180,20 @@ def run_command(cmd, input_text, timeout_ms, workdir, output_limit=DEFAULT_OUTPU
                          detail="it never started: %r could not be run (%s)"
                                 % (run_cmd[0], exc.strerror or exc))
     except OSError as exc:
-        # Windows 193/216: the file is there but it is not a program Windows can load,
-        # which is what a zero-byte or half-written binary looks like. Saying so is the
-        # difference between "it would not start" and knowing the build is at fault.
+        # Windows 193/216: the file is there but it is not a program Windows can load.
+        # What the file starts with says which kind of wrong it is - an ELF from a Linux
+        # toolchain, a zero-byte leftover, or a real PE for another architecture.
         hint = ""
         if getattr(exc, "winerror", None) in (193, 216):
-            hint = (" - the file is there but Windows will not load it as a program "
-                    "(error %d), which a zero-byte or partly written binary also causes"
-                    % exc.winerror)
+            hint = (" - Windows will not load it as a program (error %d)" % exc.winerror)
+        facts = _launch_facts(run_cmd[0])
+        if wrap is not None and list(run_cmd) != list(cmd):
+            facts += "; it was launched through %s" % Path(str(run_cmd[0])).name
+        elif wrap is None:
+            facts += "; it was launched on this host, with no sandbox"
         return RunResult("runtime_error",
-                         detail="it never started: %r could not be run (%s)%s"
-                                % (run_cmd[0], exc.strerror or exc, hint))
+                         detail="it never started: %r could not be run (%s)%s - %s"
+                                % (run_cmd[0], exc.strerror or exc, hint, facts))
 
     elapsed = int((time.monotonic() - started) * 1000)
     out = _read_capped(stdout_path, output_limit)
@@ -206,6 +209,128 @@ def run_command(cmd, input_text, timeout_ms, workdir, output_limit=DEFAULT_OUTPU
         return RunResult("runtime_error", out, err, proc.returncode, elapsed,
                          "exit code %s" % proc.returncode)
     return RunResult("ok", out, err, proc.returncode, elapsed)
+
+
+def _compiler_identity(compiler):
+    """What the compiler says it is. A build error has to name it, or the next question
+    is which compiler ran."""
+    try:
+        cp = subprocess.run([compiler, "--version"], capture_output=True, text=True,
+                            timeout=20)
+        line = (cp.stdout or cp.stderr or "").strip().splitlines()
+        if line:
+            return "%s (%s)" % (compiler, line[0][:120])
+    except Exception:                                  # noqa: BLE001 - a message, not a step
+        pass
+    return compiler
+
+
+def _first_bytes(path, count=8):
+    """The first bytes of a file, and what they say it is. A wrong-architecture toolchain
+    and a Linux binary named .exe both look like "it will not start" until you look."""
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(count)
+    except OSError:
+        return "nothing readable"
+    if not head:
+        return "nothing at all"
+    kind = ""
+    if head[:2] == b"MZ":
+        kind = " - a Windows program"
+    elif head[:4] == b"\x7fELF":
+        kind = " - a Linux program, which this machine cannot load"
+    elif head[:2] == b"#!":
+        kind = " - a script"
+    return " ".join("%02x" % byte for byte in head) + kind
+
+
+def _format_ok(exe):
+    """Does this file look like a program for this system, before anything runs it?
+
+    Windows loads PE files, which start with MZ. A Linux binary named .exe is an ELF,
+    and Windows refuses it with error 216 however many times it is run - which is what
+    a Linux jail's g++ produces when the jail is asked to build a .exe.
+    """
+    try:
+        with open(exe, "rb") as fh:
+            head = fh.read(4)
+    except OSError:
+        return False
+    if IS_WINDOWS:
+        return head[:2] == b"MZ"
+    return head[:4] == b"\x7fELF" or head[:2] in (b"MZ", b"#!")
+
+
+def _launch_facts(path):
+    """What was actually at the path a launch was about to run.
+
+    The question after "it never started" is always the same: is the file there, how
+    big is it, is it the same file the other stage ran, and is it even a program for
+    this system. Answer it here rather than leaving it to be guessed.
+    """
+    path = Path(path)
+    if not path.exists():
+        return "%s does not exist" % path
+    try:
+        size = path.stat().st_size
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()[:16]
+    except OSError as exc:
+        return "%s exists but could not be read (%s)" % (path, exc)
+    return "%s is %d bytes, sha256 %s, starts with %s" % (path, size, digest,
+                                                          _first_bytes(path, 4))
+
+
+def _runs_elsewhere(wrap):
+    """True when a container, not this host, is what loads the program.
+
+    A docker sandbox on Windows builds and runs inside a Linux image, so its output is
+    an ELF and that is correct: this host never loads it. Judging the file by this
+    host's format there would refuse a build that works.
+    """
+    box = getattr(wrap, "__self__", None)
+    return getattr(box, "name", "") == "docker"
+
+
+def _starts(exe, cache_dir, wrap):
+    """Does this machine load the file at all?
+
+    Run once on empty input. A program that exits non-zero on empty input started, and
+    that is all this asks; a program the OS refuses to load did not, and no run after it
+    will either.
+    """
+    run = run_command([str(exe)], "", 2000, Path(cache_dir) / "smoke", wrap=wrap)
+    return not (run.exit_code is None and "never started" in (run.detail or ""))
+
+
+def _compile(compiler, target, exe, wrap):
+    """Run the compiler once. None when it produced a program, a note when it did not."""
+    cmd = [compiler, "-O2", "-std=c++17", "-pipe", "-o", str(exe), str(target)]
+    if wrap is not None:
+        cmd = wrap(cmd)
+    try:
+        cp = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    except subprocess.TimeoutExpired:
+        return "compile timed out after 120 s"
+    if cp.returncode != 0:
+        return "compile failed:\n" + (cp.stderr or "")[-2000:]
+    # Exit 0 is not the same as "a program was written". A scanner holding the fresh
+    # .exe, a full disk, or a read-only cache leaves nothing or a partial file.
+    for _ in range(20):
+        if _program_ready(exe):
+            return None
+        time.sleep(0.05)
+    return ("the compiler exited 0 but %s %s, so there is no program to run. A virus "
+            "scanner holding a freshly written .exe, a full disk, or a read-only cache "
+            "does this." % (exe, "was never written" if not exe.is_file() else "is empty"))
+
+
+def _unloadable(compiler, exe, head):
+    return ("the compiler %s built %s, but this machine will not load it: the file starts "
+            "with %s. That is what a binary built for another system looks like - a Linux "
+            "jail's g++ writing a .exe, or a toolchain for the wrong architecture. Build "
+            "with a compiler for this machine, or run the program where it was built."
+            % (_compiler_identity(compiler), Path(exe).name, head))
 
 
 def _program_ready(exe):
@@ -261,36 +386,31 @@ def build_program(source, cache_dir, problem=None, wrap=None):
     cache_dir.mkdir(parents=True, exist_ok=True)
     digest = hashlib.sha256(target.read_bytes()).hexdigest()[:16]
     exe = cache_dir / (target.stem + "-" + digest + (".exe" if IS_WINDOWS else ""))
-    if exe.is_file() and not _program_ready(exe):
-        # A cached build with nothing in it is not a build. Trusting it is how a
-        # zero-byte .exe reaches the launcher.
+    def usable():
+        return (_program_ready(exe)
+                and (_runs_elsewhere(wrap) or _format_ok(exe))
+                and _starts(exe, cache_dir, wrap))
+
+    if exe.is_file() and not usable():
+        # A cached build that is empty, or that this machine will not load, is not a
+        # build. Trusting it on the strength of its name is how one bad entry is handed
+        # to every run that happens to hash the same way.
         try:
             exe.unlink()
         except OSError:
             pass
     if not exe.is_file():
-        cmd = [compiler, "-O2", "-std=c++17", "-pipe", "-o", str(exe), str(target)]
-        if wrap is not None:
-            cmd = wrap(cmd)
-        try:
-            cp = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
-        except subprocess.TimeoutExpired:
-            return None, "c++", "compile timed out after 120 s", plan
-        if cp.returncode != 0:
-            return None, "c++", "compile failed:\n" + (cp.stderr or "")[-2000:], plan
-        # Exit 0 is not the same as "a program was written". A scanner holding or
-        # quarantining the fresh .exe, a full disk, or a read-only cache leaves
-        # nothing or a partial file, and handing that path to the launcher is what
-        # produced Windows error 216 in the timing stage.
-        for _ in range(20):
-            if _program_ready(exe):
+        for attempt in (1, 2):
+            note = _compile(compiler, target, exe, wrap)
+            if note is not None:
+                return None, "c++", note, plan
+            if usable():
                 break
-            time.sleep(0.05)
-        if not _program_ready(exe):
-            return None, "c++", (
-                "the compiler exited 0 but %s %s, so there is no program to run. A virus "
-                "scanner holding a freshly written .exe, a full disk, or a read-only "
-                "cache does this; the launcher would only report that the file is not "
-                "compatible with Windows." % (exe, "was never written" if not exe.is_file()
-                                              else "is empty")), plan
+            head = _first_bytes(exe)       # read it before it goes
+            try:
+                exe.unlink()               # a file this machine refuses is not worth keeping
+            except OSError:
+                pass
+            if attempt == 2:
+                return None, "c++", _unloadable(compiler, exe, head), plan
     return [str(exe)], "c++", "", plan

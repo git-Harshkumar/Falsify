@@ -95,5 +95,46 @@ class OneBuildPerRunTest(unittest.TestCase):
         self.assertGreater(Path(built).stat().st_size, 0)
 
 
+class TimingPointsStayInTheSandboxTest(unittest.TestCase):
+    """Every timing point must run the program the way the search ran it.
+
+    A point that runs on the host instead of in the jail is how a Linux-built binary
+    reached a Windows launcher: the search passed, the floor passed, and the first
+    point at n = 64 failed with error 216 on every run.
+    """
+
+    def test_every_timing_point_carries_the_sandbox(self):
+        from judgekit import timing
+        from judgekit.problem import Problem
+        seen = []
+        real = timing.run_command
+
+        def spy(cmd, text, limit_ms, workdir, wrap=None, **kw):
+            seen.append(wrap)
+            return real(cmd, text, limit_ms, workdir, wrap=wrap, **kw)
+
+        def wrap(cmd):
+            return list(cmd)
+        wrap.tools = ()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp) / "run"
+            run_dir.mkdir()
+            problem = Problem(ROOT / "problems" / "star_graph", run_dir)
+            timing.run_command = spy
+            try:
+                result = timing.measure_solution(
+                    problem, [sys.executable, "-c", "import sys; sys.stdin.read()"],
+                    points=2, wrap=wrap)
+            finally:
+                timing.run_command = real
+
+        self.assertTrue(seen, "no timing point ran")
+        self.assertTrue(result.points, "the ladder produced no points")
+        for carried in seen:
+            self.assertIs(carried, wrap,
+                          "a timing point ran outside the sandbox the search used")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

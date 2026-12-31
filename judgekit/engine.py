@@ -196,9 +196,10 @@ def run_check(problem, solution, options=None, wrap=None, on_event=None):
         if options.timing:
             budget("starting the timing stage")
             send("timing_start")
+            # the same cmd object the search just ran: not a name, not a cache entry
             timing = measure_solution(problem, cmd, options.timing_limit_ms,
                                       options.timing_points, full=options.timing_full,
-                                      wrap=wrap)
+                                      wrap=wrap, ran_ok=search.passed)
             send("timing", timing=timing_json(timing), _live={"timing": timing})
 
         payload = {"verdict": "pass", "problem": problem.name,

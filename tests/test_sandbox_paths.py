@@ -173,11 +173,11 @@ class PipelineArgvTest(unittest.TestCase):
         def __call__(self, cmd):
             self.calls.append(list(cmd))
             if self.writes and "-o" in cmd:
-                # a real compiler writes its output; a double that writes nothing
-                # is now a build failure, so the double has to behave like one
+                # a real compiler writes its output, and the output is a program that
+                # runs; a copy of this interpreter is runnable on every platform
                 target = cmd[cmd.index("-o") + 1]
                 return [sys.executable, "-c",
-                        "import pathlib,sys; pathlib.Path(sys.argv[1]).write_bytes(b'MZ')",
+                        "import shutil,sys; shutil.copy(sys.executable, sys.argv[1])",
                         target]
             return [sys.executable, "-c", ""]      # a no-op that succeeds
 
@@ -204,8 +204,9 @@ class PipelineArgvTest(unittest.TestCase):
 
     def test_the_compile_and_the_run_both_land_inside_the_mount(self):
         cmd, calls = self.build()
-        self.assertEqual(len(calls), 1, calls)
-        compile_argv = sb.container_command(self.run_dir, calls[0])
+        compiles = [c for c in calls if "-o" in c]
+        self.assertEqual(len(compiles), 1, calls)
+        compile_argv = sb.container_command(self.run_dir, compiles[0])
         run_argv = sb.container_command(self.run_dir, cmd)
 
         for argv in (compile_argv, run_argv):
@@ -224,6 +225,12 @@ class PipelineArgvTest(unittest.TestCase):
         self.assertTrue(compile_argv[-1].startswith("/work/wrappers/"), compile_argv)
         self.assertEqual(run_argv, [compile_argv[compile_argv.index("-o") + 1]])
         self.assertEqual(run_argv[0], "/work/build/" + Path(cmd[0]).name)
+        # the build runs its own output once before handing it on, and that check
+        # goes through the same mount as every later run
+        checks = [c for c in calls if "-o" not in c]
+        self.assertTrue(checks, "the build never checked that its output starts")
+        for check in checks:
+            self.assertEqual(sb.container_command(self.run_dir, check), run_argv)
 
     def test_a_compiler_that_writes_nothing_is_a_build_error(self):
         wrap = self.Recording(writes=False)
@@ -242,12 +249,51 @@ class PipelineArgvTest(unittest.TestCase):
         cmd2, kind2, note2, plan2 = build_program(self.solution, self.run_dir / "build3",
                                                   self.problem, wrap=wrap)
         self.assertIsNotNone(cmd2, note2)
-        self.assertEqual(len(wrap.calls), 2, "the empty file should have been rebuilt")
+        compiles = [c for c in wrap.calls if "-o" in c]
+        self.assertEqual(len(compiles), 2, "the empty file should have been rebuilt")
         self.assertGreater(Path(cmd2[0]).stat().st_size, 0)
+
+    def test_a_binary_this_machine_will_not_load_is_a_build_error(self):
+        """The build has to run its own output, not just count its bytes.
+
+        A file this host refuses to start is what a Linux jail's g++ leaves behind when
+        it writes a .exe, and it is error 216 every time it is run.
+        """
+        class Foreign:
+            tools = ()
+
+            def __init__(self):
+                self.calls = []
+
+            def __call__(self, cmd):
+                self.calls.append(list(cmd))
+                if "-o" in cmd:
+                    target = Path(cmd[cmd.index("-o") + 1])
+                    target.write_bytes(b"\x7fELF" + b"\x00" * 60)
+                    target.chmod(0o755)
+                return [sys.executable, "-c", ""]
+
+        wrap = Foreign()
+        # as if this were the Windows host that reported error 216: the file is there,
+        # it is not a PE, and no number of retries will change that
+        import judgekit.runner as runner_mod
+        was = runner_mod.IS_WINDOWS
+        runner_mod.IS_WINDOWS = True
+        try:
+            cmd, kind, note, plan = build_program(self.solution, self.run_dir / "build4",
+                                                  self.problem, wrap=wrap)
+        finally:
+            runner_mod.IS_WINDOWS = was
+        self.assertIsNone(cmd, "a file this machine will not load is not a build")
+        self.assertIn("will not load it", note)
+        self.assertIn("7f 45 4c 46", note)
+        self.assertIn("Linux program", note)
+        self.assertIn("g++", note, "the error has to name the compiler")
 
     def test_no_host_path_survives_into_the_container(self):
         cmd, calls = self.build()
-        for argv in (sb.container_command(self.run_dir, calls[0]),
+        compiles = [c for c in calls if "-o" in c]
+        for argv in (sb.container_command(self.run_dir, compiles[0]),
                      sb.container_command(self.run_dir, cmd)):
             for part in argv:
                 self.assertNotIn(str(self.run_dir), part)
