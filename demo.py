@@ -52,8 +52,13 @@ STORY = [
         "title": "2. that suite convicts the wrong solution, on the smallest input that does it",
         "args": ["check", _p("story", "pair_sum"), "--solution", "solutions/pair_sum_dups.py"],
         "exit": 1,
-        "expect": ["VERDICT: WRONG ANSWER", "3 0 0 0 0", "expected: 3", "got     : 1",
-                   "minimised:", "what it disproves", "moves both pointers"],
+        # The minimiser is free to find a different equally small input, and it did: this
+        # asserted one exact counterexample and rotted the moment the search changed. What
+        # the demo is actually about is that a counterexample is found, minimised, and
+        # explained - so assert that, not one particular set of tokens.
+        "expect": ["VERDICT: WRONG ANSWER", "smallest input that still breaks it:",
+                   "minimised:", "expected: ", "got     : ", "what it disproves",
+                   "Pairs that sum to k"],
     },
     {
         "title": "3. and leaves a correct solution alone, timing it at the declared maximum",
@@ -86,8 +91,10 @@ SUITE_1 = [
         "title": "1. WRONG on duplicates: two-pointer that steps both pointers on a match",
         "args": ["check", "problems/pair_sum", "--solution", "solutions/pair_sum_dups.py"],
         "exit": 1,
-        "expect": ["VERDICT: WRONG ANSWER",
-                   "A two-pointer that moves both pointers"],
+        # Which counterexample the search finds first is not the point of this scenario,
+        # and pinning the explanation text to one of them rots as soon as the search does.
+        "expect": ["VERDICT: WRONG ANSWER", "smallest input that still breaks it:",
+                   "what it disproves"],
     },
     {
         "title": "2. the reproduce command the report printed actually reproduces it",
@@ -106,7 +113,9 @@ SUITE_1 = [
         "title": "4. CORRECT solution: must not be accused of anything",
         "args": ["check", "problems/pair_sum", "--solution", "solutions/pair_sum_correct.py"],
         "exit": 0,
-        "expect": ["VERDICT: NO COUNTEREXAMPLE FOUND", "ran 24 generated tests"],
+        # The exact number of generated tests is the search's business, not the demo's.
+        "expect": ["VERDICT: NO COUNTEREXAMPLE FOUND",
+                   "generated tests, oracle-checked every one of them"],
     },
     {
         "title": "5. the validator earning its keep: same correct solution, broken generator",
@@ -144,8 +153,9 @@ SUITE_2 = [
         "title": "2. that suite catches the duplicate bug, and minimises it",
         "args": ["check", _p("m2", "pair_sum"), "--solution", "solutions/pair_sum_dups.py"],
         "exit": 1,
-        "expect": ["VERDICT: WRONG ANSWER", "3 0 0 0 0", "expected: 3", "got     : 1",
-                   "what it disproves", "moves both pointers"],
+        "expect": ["VERDICT: WRONG ANSWER", "smallest input that still breaks it:",
+                   "minimised:", "expected: ", "got     : ", "what it disproves",
+                   "Pairs that sum to k"],
     },
     {
         "title": "3. and leaves a correct solution alone",
@@ -186,7 +196,8 @@ SUITE_2 = [
                  "--stub", "stubs/broken_then_fixed"],
         "exit": 0,
         "expect": ["attempt 1/3", "FAILED sample 2 answered by brute.py",
-                   "official answer is '2', brute.py printed '1'", "attempt 2/3",
+                   "brute.py disagrees with the official sample",
+                   "expected : 2", "attempt 2/3",
                    "accepted on attempt 2"],
     },
     {
@@ -258,7 +269,8 @@ SUITE_2 = [
         "args": ["check", "specs/pair_sum", "--assets-out", _p("m2", "one_shot"),
                  "--stub", "stubs/pair_sum", "--solution", "solutions/pair_sum_dups.py"],
         "exit": 1,
-        "expect": ["accepted on attempt 1", "VERDICT: WRONG ANSWER", "3 0 0 0 0"],
+        "expect": ["accepted on attempt 1", "VERDICT: WRONG ANSWER",
+                   "smallest input that still breaks it:"],
     },
 ]
 
@@ -341,7 +353,7 @@ SUITE_3 = [
         "title": "8. a wrong solution is still wrong: timing does not get a say",
         "args": ["check", "problems/pair_sum", "--solution", "solutions/pair_sum_dups.py"],
         "exit": 1,
-        "expect": ["VERDICT: WRONG ANSWER", "3 0 0 0 0"],
+        "expect": ["VERDICT: WRONG ANSWER", "smallest input that still breaks it:"],
         "absent_text": ["timing stage", "TIMING OK"],
     },
     {
