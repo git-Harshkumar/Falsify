@@ -53,6 +53,7 @@ KNOWN_KEYS = LIST_KEYS + ("matrix",)
 EXAMPLES = (
     '{"count_token": 0, "list_start": 1}',
     '{"count_token": 0, "scalar_tokens": [1], "list_start": 2}',
+    '{"scalar_tokens": [0, 1]}',
     '{"matrix": {"rows_token": 0, "cols_token": 1, "start": 2}}',
     '{"matrix": {"rows_token": 0, "cols": 2, "start": 1}}',
     '{"matrix": {"rest": true, "cols": 2, "start": 1}}',
@@ -92,19 +93,23 @@ def validate(fmt):
     out = {}
     for key in ("count_token", "list_start"):
         if key in fmt:
-            out[key] = _as_int(fmt[key], "meta.format.%s" % key)
-            if out[key] < 0:
-                raise FormatError("meta.format.%s is %d, and token positions start at 0"
-                                  % (key, out[key]))
+            value = _as_int(fmt[key], "meta.format.%s" % key)
+            if value < 0:
+                # A shape with no count token is a real shape - two strings, one scalar -
+                # and writing -1 for the slot it does not have is how a model says so.
+                # Read it as "not applicable" instead of refusing the whole reply.
+                continue
+            out[key] = value
     if "scalar_tokens" in fmt:
         raw = fmt["scalar_tokens"]
         if not isinstance(raw, list):
             raise FormatError("meta.format.scalar_tokens must be a list of token positions")
-        out["scalar_tokens"] = [_as_int(value, "meta.format.scalar_tokens[]")
-                                for value in raw]
-        if any(value < 0 for value in out["scalar_tokens"]):
-            raise FormatError("meta.format.scalar_tokens has a negative position: %s"
-                              % out["scalar_tokens"])
+        out["scalar_tokens"] = [value for value in
+                                (_as_int(item, "meta.format.scalar_tokens[]")
+                                 for item in raw) if value >= 0]
+        if not out["scalar_tokens"]:
+            raise FormatError("meta.format.scalar_tokens has no usable position: %s"
+                              % (raw,))
         if len(set(out["scalar_tokens"])) != len(out["scalar_tokens"]):
             raise FormatError("meta.format.scalar_tokens repeats a position: %s"
                               % out["scalar_tokens"])
@@ -137,9 +142,11 @@ def _matrix(raw):
         raise FormatError("meta.format.matrix.start is negative (%d)" % out["start"])
     for key in ("rows_token", "cols_token", "cols"):
         if key in raw:
-            out[key] = _as_int(raw[key], "meta.format.matrix.%s" % key)
-            if out[key] < 0:
-                raise FormatError("meta.format.matrix.%s is negative (%d)" % (key, out[key]))
+            value = _as_int(raw[key], "meta.format.matrix.%s" % key)
+            if value < 0:
+                # the same convention as count_token: a negative slot does not apply
+                continue
+            out[key] = value
     if "cols" in out and out["cols"] < 1:
         raise FormatError("meta.format.matrix.cols must be at least 1")
     if raw.get("rest"):
@@ -158,7 +165,9 @@ def _matrix(raw):
         raise FormatError("meta.format.matrix has `cols_token` but no `rows_token`")
     if "rows_token" not in out:
         raise FormatError("meta.format.matrix says nothing about how many rows there are: "
-                          "give `rows_token`, or `rest: true` with `cols`")
+                          "give `rows_token`, or `rest: true` with `cols`. (A negative "
+                          "`rows_token` means the input has no such token, which is fine "
+                          "- then `rest: true` is what says where the rows end.)")
     return out
 
 

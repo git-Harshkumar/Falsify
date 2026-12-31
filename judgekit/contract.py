@@ -127,6 +127,17 @@ def build_prompt(spec, feedback=None):
         '"cols": 2, "start": 1}}',
         '  a count, then fixed-width rows to the end  {"matrix": {"rest": true, '
         '"cols": 2, "start": 1}}',
+        '  no count and no list, just the parameters  {"scalar_tokens": [0, 1]}',
+        "",
+        "The last one is the shape for a method that takes plain values - two strings, one "
+        "string and one integer, a single number - with no array anywhere. Each position in "
+        "`scalar_tokens` is one parameter, in the order the method declares them, and a "
+        "string parameter is read as the token itself, not as a number.",
+        "",
+        "Omit a key the shape does not have. Writing -1 for `count_token`, `rows_token` or "
+        "`cols_token` is read as \"this does not apply\" and accepted, but leaving the key "
+        "out says it better, and the self-check message you get back names the key it could "
+        "not use.",
         "",
         "Use `cols` when the input never states how wide a row is (a list of pairs, an edge "
         "list, a grid with a fixed number of columns). Use `rest: true` when the first "

@@ -30,6 +30,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parent.parent
+
+from judgekit import inputformat  # noqa: E402
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
@@ -409,6 +411,42 @@ class PythonWrapperTest(unittest.TestCase):
                               capture_output=True, text=True)
         self.assertEqual(done.returncode, 3)
         self.assertIn("whole number of rows", done.stderr)
+
+
+class ShapeWithoutACountTest(unittest.TestCase):
+    """A method that takes two strings has no count token and no list.
+
+    The run that started this: a statement whose answer is true/false from two strings
+    was refused three times over - "count_token is -1", then an empty explain.py, then a
+    matrix that said nothing about rows. Every one of them was the validator refusing a
+    shape it can actually express.
+    """
+
+    def test_a_negative_count_token_means_it_does_not_apply(self):
+        fmt = inputformat.validate({"count_token": -1, "scalar_tokens": [0, 1]})
+        self.assertNotIn("count_token", fmt)
+        self.assertEqual(fmt["scalar_tokens"], [0, 1])
+
+    def test_two_strings_are_two_scalar_tokens(self):
+        fmt = {"scalar_tokens": [0, 1]}
+        self.assertEqual(inputformat.validate(fmt), fmt)
+        ok, why = inputformat.consumes(fmt, "12 34")
+        self.assertTrue(ok, why)
+
+    def test_a_negative_matrix_slot_does_not_apply_either(self):
+        fmt = inputformat.validate({"matrix": {"rows_token": -1, "cols": 2, "start": 1,
+                                               "rest": True}})
+        self.assertNotIn("rows_token", fmt["matrix"])
+        self.assertTrue(fmt["matrix"]["rest"])
+
+    def test_the_prompt_offers_the_shape_with_no_count(self):
+        from judgekit.contract import build_prompt
+        from judgekit.spec import load as load_spec
+        spec = load_spec(ROOT / "specs" / "star_graph")
+        text = build_prompt(spec)
+        self.assertIn('"scalar_tokens": [0, 1]', text)
+        self.assertIn("no count and no list", text)
+        self.assertIn("Omit a key the shape does not have", text)
 
 
 if __name__ == "__main__":

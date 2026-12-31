@@ -219,9 +219,14 @@ def build_assets(spec_dir, out_dir, provider, attempts=3, force=False, say=None,
         except OSError:
             saved_dir = None
 
-    message = ("the model never produced a usable suite in %d attempt(s): either the "
-               "reply could not be parsed, or the assets it wrote failed their own "
-               "self-check" % attempts)
+    last = history[-1] if history else ""
+    if last:
+        message = ("the model never produced a usable suite in %d attempt(s). The last "
+                   "attempt: %s" % (attempts, last))
+    else:
+        message = ("the model never produced a usable suite in %d attempt(s): either the "
+                   "reply could not be parsed, or the assets it wrote failed their own "
+                   "self-check" % attempts)
     step({"type": "refused", "message": message, "attempts": attempts,
           "history": list(history)})
     raise Refused(message, attempts, saved_dir, history)

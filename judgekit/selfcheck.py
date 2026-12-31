@@ -217,6 +217,9 @@ def run_checks(problem_dir, spec, workdir, on_check=None):
                                 "kind": "wrong_answer", "shape": "sample", "seed": 0,
                                 "solution": "(sample)"})
         add(Check("explain.py runs", bool(text),
-                                   "" if text else "it printed nothing"))
+                  "" if text else ("explain.py printed nothing on the first official "
+                                   "sample. Make it print a short plain-English "
+                                   "explanation of why the answer is wrong, or leave "
+                                   "explain_py out of the reply - it is optional.")))
 
     return report
