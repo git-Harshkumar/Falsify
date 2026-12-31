@@ -1113,3 +1113,52 @@ body.split-y, body.split-y * { cursor: row-resize !important; user-select: none 
   .editor-tools .runbtn { min-width: 84px; }
   .chip { min-width: 24px; }
 }
+
+/* ---------------------------------------------------------------- scrollbars
+   The default bars are a white slab down the side of a dark page. One rule for
+   every scroller on the site: a transparent track and a thin rounded thumb in the
+   surface's own grey, brighter under the pointer, and nothing at all where there
+   is nothing to scroll. Left alone under 721px - a phone's own overlay scrolling
+   is better than anything forced on it. */
+
+:root {
+  --sb-thumb: rgba(255, 255, 255, 0.13);
+  --sb-thumb-on: rgba(255, 255, 255, 0.26);
+}
+
+@media (min-width: 721px) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--sb-thumb) transparent;
+  }
+
+  *::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+    background: transparent;
+  }
+  *::-webkit-scrollbar-track,
+  *::-webkit-scrollbar-track-piece,
+  *::-webkit-scrollbar-corner {
+    background: transparent;
+    border: 0;
+  }
+  *::-webkit-scrollbar-button {
+    display: none;
+    width: 0;
+    height: 0;
+    background: transparent;
+  }
+  *::-webkit-scrollbar-thumb {
+    background-color: var(--sb-thumb);
+    background-clip: content-box;
+    border: 2px solid transparent;
+    border-radius: 999px;
+    min-height: 36px;
+    min-width: 36px;
+  }
+  *::-webkit-scrollbar-thumb:hover,
+  *::-webkit-scrollbar-thumb:active {
+    background-color: var(--sb-thumb-on);
+  }
+}
