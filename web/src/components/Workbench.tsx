@@ -208,6 +208,10 @@ export default function Workbench({ health }: { health: Health | null }) {
     reset();
     setError(null);
     seenRun.current = null;
+    // A problem that has just been made has no submission: the editor starts empty,
+    // not with whatever was in it for the previous problem.
+    exampleCode.current = "";
+    setCode("");
     reloadProblems()
       .then(() => {
         setProblemId(created.id);

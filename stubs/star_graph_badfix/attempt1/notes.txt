@@ -1,0 +1,1 @@
+Derived the layout from the samples: the first line is n, then n-1 edges of two nodes each.

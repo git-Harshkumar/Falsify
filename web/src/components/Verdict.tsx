@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import type { RunResult } from "../types";
+import { api, ApiError } from "../api";
+import type { Fix, Hint, RunResult } from "../types";
 import type { RunState, RunView } from "../hooks/useRunner";
 import { KindBadge, CopyLink, ReportBlock, TimingTable } from "./parts";
 import DiffIO from "./DiffIO";
@@ -30,10 +31,49 @@ export default function Verdict({
 }) {
   const [planOpen, setPlanOpen] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
+  const [hint, setHint] = useState<Hint | null>(null);
+  const [fix, setFix] = useState<Fix | null>(null);
+  const [asking, setAsking] = useState<"hint" | "fix" | null>(null);
+  const [adviceError, setAdviceError] = useState<string | null>(null);
 
   useEffect(() => {
     if (running) setPlanOpen(true);
   }, [running]);
+
+  // a new run starts with nothing asked
+  useEffect(() => {
+    setHint(null);
+    setFix(null);
+    setAdviceError(null);
+  }, [run.id]);
+
+  async function askHint() {
+    if (!run.id || asking) return;
+    setAsking("hint");
+    setAdviceError(null);
+    try {
+      setHint(await api.hint(run.id));
+    } catch (e) {
+      const err = e as ApiError;
+      setAdviceError(err.message ?? String(e));
+    } finally {
+      setAsking(null);
+    }
+  }
+
+  async function askFix() {
+    if (!run.id || asking) return;
+    setAsking("fix");
+    setAdviceError(null);
+    try {
+      setFix(await api.fix(run.id));
+    } catch (e) {
+      const err = e as ApiError;
+      setAdviceError(err.message ?? String(e));
+    } finally {
+      setAsking(null);
+    }
+  }
 
   useEffect(() => {
     if (run.status === "done") {
@@ -184,6 +224,87 @@ export default function Verdict({
           <div className="vb-side">
             <DiffIO expected={d.expected} got={d.got} />
           </div>
+        </div>
+      )}
+
+      {!pass && run.id && (
+        <div className="advice">
+          <div className="advice-actions">
+            <button className="btn sm" type="button" onClick={askHint}
+                    disabled={asking !== null || hint !== null}>
+              {asking === "hint" ? (
+                <>
+                  <span className="spin" /> asking
+                </>
+              ) : hint ? (
+                "hint shown"
+              ) : (
+                "Why does this fail?"
+              )}
+            </button>
+            <button className="btn sm" type="button" onClick={askFix}
+                    disabled={asking !== null || fix !== null}>
+              {asking === "fix" ? (
+                <>
+                  <span className="spin" /> writing and running a fix
+                </>
+              ) : fix ? (
+                fix.status === "verified" ? "fix verified" : "no verified fix"
+              ) : (
+                "Write a corrected solution"
+              )}
+            </button>
+            <span className="dim2 advice-cost">
+              each is one model call. A fix is run against this suite before it is shown;
+              that re-run is free.
+            </span>
+          </div>
+
+          {adviceError && (
+            <div className="error-box">
+              <span className="t">NOT AVAILABLE</span>
+              {adviceError}
+            </div>
+          )}
+
+          {hint && (
+            <div className="explain">
+              <div className="h">
+                a hint{" "}
+                <span className="dim2">
+                  from the model, not checked against anything
+                  {hint.cached ? " · cached" : ""}
+                </span>
+              </div>
+              <div style={{ whiteSpace: "pre-wrap" }}>{hint.text}</div>
+            </div>
+          )}
+
+          {fix && fix.status === "verified" && (
+            <div className="explain">
+              <div className="h">
+                a corrected solution{" "}
+                <span className="verified-badge">verified on this suite</span>
+              </div>
+              <pre className="vb-code mono">{fix.code.trim()}</pre>
+              <div className="dim2" style={{ marginTop: 6 }}>
+                {fix.note} &middot; written on attempt {fix.attempts} &middot; {fix.provider}
+                {fix.cached ? " · cached" : ""}
+              </div>
+            </div>
+          )}
+
+          {fix && fix.status === "refused" && (
+            <div className="error-box">
+              <span className="t">NO VERIFIED FIX</span>
+              {fix.reason}
+              <div className="dim2" style={{ marginTop: 6 }}>
+                nothing is shown unverified: {fix.attempts.length} attempt
+                {fix.attempts.length === 1 ? "" : "s"} were run against this suite and none
+                cleared it.
+              </div>
+            </div>
+          )}
         </div>
       )}
 

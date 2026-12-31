@@ -204,6 +204,34 @@ export type RunResult = {
   problem: Problem;
 };
 
+export type Hint = {
+  text: string;
+  provider: string;
+  at: string;
+  cached?: boolean;
+};
+
+export type Fix =
+  | {
+      status: "verified";
+      code: string;
+      language: string;
+      tests_run: number;
+      note: string;
+      attempts: number;
+      provider: string;
+      at: string;
+      cached?: boolean;
+    }
+  | {
+      status: "refused";
+      reason: string;
+      attempts: { attempt: number; result: string }[];
+      provider: string;
+      at: string;
+      cached?: boolean;
+    };
+
 export type Run = {
   id: string;
   slug: string;
@@ -214,6 +242,8 @@ export type Run = {
   created_at: number;
   events: RunEvent[];
   result: RunResult | null;
+  hint?: Hint | null;
+  fix?: Fix | null;
   error: { code: string; message: string } | null;
 };
 

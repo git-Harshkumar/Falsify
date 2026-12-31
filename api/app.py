@@ -4,6 +4,8 @@
     GET  /api/problems                the bundled problems, with statements
     POST /api/runs                    start a run from code + a problem id
     GET  /api/runs/{id}?after=N       poll: status plus the events since N
+    POST /api/runs/{id}/hint          one model call: why this input breaks that code
+    POST /api/runs/{id}/fix           one model call, then the fix is run before it is shown
     GET  /api/results/{slug}          a finished result, for its permalink
     GET  /r/{slug}                    the share page (the built web app)
 
@@ -40,8 +42,8 @@ from pydantic import BaseModel, Field                     # noqa: E402
 
 from judgekit import sandbox as sandbox_mod               # noqa: E402
 from .custom import CustomError                            # noqa: E402
-from .service import (Busy, RateLimited, Service, Settings,  # noqa: E402
-                      StatementNotEnabled, LANGUAGES)
+from .service import (AdviceUnavailable, Busy, RateLimited, Service,  # noqa: E402
+                      Settings, StatementNotEnabled, LANGUAGES)
 
 WEB_DIST = Path(os.environ.get("JUDGE_WEB_DIST", str(ROOT / "web" / "dist")))
 
@@ -164,6 +166,38 @@ def get_run(run_id: str, after: int = 0):
         return JSONResponse(status_code=404, content={"error": "not_found",
                                                       "message": "no such run"})
     return run.public(after=after)
+
+
+@app.post("/api/runs/{run_id}/hint")
+def run_hint(run_id: str, request: Request):
+    client = _client(request)
+    try:
+        service.guard(client, "request")
+    except RateLimited as exc:
+        return JSONResponse(status_code=429,
+                            content={"error": "rate_limited", "message": exc.message},
+                            headers={"Retry-After": str(exc.retry_after)})
+    try:
+        return service.hint(run_id, client)
+    except AdviceUnavailable as exc:
+        return JSONResponse(status_code=exc.status,
+                            content={"error": "hint_unavailable", "message": exc.message})
+
+
+@app.post("/api/runs/{run_id}/fix")
+def run_fix(run_id: str, request: Request):
+    client = _client(request)
+    try:
+        service.guard(client, "request")
+    except RateLimited as exc:
+        return JSONResponse(status_code=429,
+                            content={"error": "rate_limited", "message": exc.message},
+                            headers={"Retry-After": str(exc.retry_after)})
+    try:
+        return service.fix(run_id, client)
+    except AdviceUnavailable as exc:
+        return JSONResponse(status_code=exc.status,
+                            content={"error": "fix_unavailable", "message": exc.message})
 
 
 @app.get("/api/results/{slug}")

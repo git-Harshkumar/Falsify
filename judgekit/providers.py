@@ -35,6 +35,15 @@ class Provider:
     def complete(self, prompt, attempt):
         raise NotImplementedError
 
+    def complete_text(self, prompt, attempt, role="text", suffix=".txt"):
+        """A plain-text answer: a hint, or a corrected program.
+
+        Separate from `complete` because that one asks for the asset JSON and sets
+        `responseMimeType: application/json`; a hint is prose and a fix is code, and
+        asking for either as JSON would only make the model wrap it.
+        """
+        raise NotImplementedError
+
     def describe(self):
         return self.name
 
@@ -116,6 +125,22 @@ class StubProvider(Provider):
         self.calls.append((attempt, index, str(folder.name)))
         return json.dumps(reply, indent=2)
 
+    def complete_text(self, prompt, attempt, role="text", suffix=".txt"):
+        """Replay a recorded answer for this role: `<role><suffix>` in the stub folder.
+
+        No attempt folders and no JSON: a hint is `hint.txt`, a corrected C++ program
+        is `fix.cpp`. Missing is an error that names the file to add, never an empty
+        answer dressed up as one.
+        """
+        path = self.dir / (role + suffix)
+        if not path.is_file():
+            raise ProviderError(
+                "the stub folder %s has no %s%s, so there is no recorded %s to replay. "
+                "Add the file, or run with a real provider."
+                % (self.dir, role, suffix, role))
+        self.calls.append((attempt, None, path.name))
+        return path.read_text(encoding="utf-8")
+
     def describe(self):
         return "stub:%s (%s)" % (self.dir.name, ", ".join("attempt%d" % n for n in self.available))
 
@@ -150,13 +175,21 @@ class GeminiProvider(Provider):
         self.timeout = timeout
 
     def complete(self, prompt, attempt):
+        return self._post(prompt, attempt, json_mode=True)
+
+    def complete_text(self, prompt, attempt, role="text", suffix=".txt"):
+        return self._post(prompt, attempt, json_mode=False)
+
+    def _post(self, prompt, attempt, json_mode=True):
         import urllib.error
         import urllib.request
 
+        config = {"temperature": 0.2}
+        if json_mode:
+            config["responseMimeType"] = "application/json"
         body = json.dumps({
             "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-            "generationConfig": {"temperature": 0.2,
-                                 "responseMimeType": "application/json"},
+            "generationConfig": config,
         }).encode("utf-8")
         request = urllib.request.Request(
             GEMINI_ENDPOINT.format(model=self.model), data=body, method="POST",

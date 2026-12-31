@@ -1,5 +1,7 @@
 import type {
   CustomJob,
+  Fix,
+  Hint,
   Example,
   Health,
   ParsedPaste,
@@ -72,6 +74,10 @@ export const api = {
       "/api/custom/problems",
       { method: "POST", body: JSON.stringify(body) },
     ),
+  hint: (runId: string) =>
+    call<Hint>("/api/runs/" + encodeURIComponent(runId) + "/hint", { method: "POST" }),
+  fix: (runId: string) =>
+    call<Fix>("/api/runs/" + encodeURIComponent(runId) + "/fix", { method: "POST" }),
   customJob: (id: string, after = 0) =>
     call<CustomJob>(`/api/custom/problems/${encodeURIComponent(id)}?after=${after}`),
   result: (slug: string) =>

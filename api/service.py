@@ -25,6 +25,7 @@ import tempfile
 import threading
 import time
 import traceback
+from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -40,6 +41,8 @@ from judgekit.console import Console                  # noqa: E402
 from judgekit.engine import (BudgetExceeded, BuildError, CheckOptions,  # noqa: E402
                              run_check)
 from judgekit.problem import Problem, ProblemError    # noqa: E402
+from judgekit import advice                           # noqa: E402
+from judgekit.providers import ProviderError, get_provider  # noqa: E402
 from judgekit.submission import SubmissionRefused     # noqa: E402
 from .custom import CustomProblems                    # noqa: E402
 
@@ -203,6 +206,8 @@ class Run:
     error: object = None
     finished_at: object = None
     seq: int = 0
+    hint: object = None            # cached: asking twice costs one model call
+    fix: object = None             # cached: and only ever holds a verified program
 
     def add(self, event):
         self.seq += 1
@@ -223,9 +228,20 @@ class Run:
             "created_at": self.created_at,
             "events": [e for e in self.events if e["seq"] > after],
             "result": self.result,
+            "hint": self.hint,
+            "fix": self.fix,
             "error": self.error,
             "queue": None,
         }
+
+
+class AdviceUnavailable(Exception):
+    """A hint or a fix cannot be asked for right now, with the reason to show."""
+
+    def __init__(self, message, status=422):
+        super().__init__(message)
+        self.message = message
+        self.status = status
 
 
 class RateLimiter:
@@ -522,6 +538,150 @@ class Service:
     def get(self, run_id):
         with self.lock:
             return self.runs.get(run_id)
+
+    # -- two answers a person can ask for, after a run has convicted something
+    def _failure(self, run):
+        """The facts a hint or a fix needs, or None when there is no counterexample."""
+        detail = ((run.result or {}).get("detail") or {})
+        if detail.get("verdict") != "fail":
+            return None
+        description = self.describe(run.problem_id) or {}
+        return advice.Failure(
+            problem=run.problem_name or run.problem_id,
+            statement=description.get("statement") or "",
+            language=run.language,
+            code=run.code,
+            counterexample=detail.get("counterexample") or "",
+            expected=detail.get("expected") or "",
+            got=detail.get("got") or "",
+            kind=detail.get("kind") or "",
+            tests_run=detail.get("tests_run") or 0)
+
+    def _advice_provider(self):
+        builder = self.settings.suite_builder()
+        if not builder["enabled"]:
+            raise AdviceUnavailable(
+                "no model is configured on this server, so a hint or a fix cannot be "
+                "asked for: %s" % (builder["reason"] or "the provider is off"))
+        return get_provider(self.settings.provider, self.settings.stub_dir,
+                            self.settings.model)
+
+    def hint(self, run_id, client="?"):
+        """One model call: why this input breaks that code. Cached on the run."""
+        run = self.get(run_id)
+        if run is None:
+            raise AdviceUnavailable("no such run", status=404)
+        with self.lock:
+            if run.hint is not None:
+                return dict(run.hint, cached=True)
+        failure = self._failure(run)
+        if failure is None:
+            raise AdviceUnavailable(
+                "this run has no counterexample to explain: the search did not convict "
+                "the solution, so there is nothing a hint could be about.")
+        provider = self._advice_provider()
+        try:
+            text = provider.complete_text(advice.hint_prompt(failure), 1, role="hint")
+        except ProviderError as exc:
+            raise AdviceUnavailable("the model call failed: %s" % exc)
+        text = (text or "").strip()
+        if not text:
+            raise AdviceUnavailable("the model returned nothing, so there is no hint to show")
+        with self.lock:
+            if run.hint is None:
+                run.hint = {"text": text, "provider": provider.describe(),
+                            "at": datetime.now().astimezone().isoformat(timespec="seconds")}
+            return dict(run.hint, cached=False)
+
+    def fix(self, run_id, client="?"):
+        """One model call, then the harness runs the answer before anyone sees it.
+
+        A fix is shown only when `run_check` clears it against the same suite: no
+        counterexample, and the timing stage has nothing to say. A fix that fails is
+        retried once with the failure fed back, and then refused with the reason. The
+        program is never returned unverified.
+        """
+        run = self.get(run_id)
+        if run is None:
+            raise AdviceUnavailable("no such run", status=404)
+        with self.lock:
+            if run.fix is not None:
+                return dict(run.fix, cached=True)
+        failure = self._failure(run)
+        if failure is None:
+            raise AdviceUnavailable(
+                "this run has no counterexample: the solution was not convicted, so there "
+                "is nothing to correct.")
+        problem_dir = self.problem_dir(run.problem_id)
+        if problem_dir is None:
+            raise AdviceUnavailable(self._missing_problem_message(run.problem_id), status=409)
+        provider = self._advice_provider()
+        previous, attempts = None, []
+        for attempt in (1, 2):
+            try:
+                reply = provider.complete_text(
+                    advice.fix_prompt(failure, previous), attempt, role="fix",
+                    suffix=advice.suffix_for(run.language))
+            except ProviderError as exc:
+                raise AdviceUnavailable("the model call failed: %s" % exc)
+            code = advice.extract_code(reply, run.language)
+            if not code:
+                attempts.append({"attempt": attempt, "result": "no code block in the reply"})
+                previous = ("Your reply held no fenced code block, so there was nothing to "
+                            "run. Return the whole file inside one fenced block.")
+                continue
+            verdict = self._verify_fix(run, problem_dir, code)
+            attempts.append({"attempt": attempt, "result": verdict["note"]})
+            if verdict["cleared"]:
+                with self.lock:
+                    run.fix = {"status": "verified", "code": code,
+                               "language": run.language, "tests_run": verdict["tests_run"],
+                               "note": verdict["note"], "attempts": attempt,
+                               "provider": provider.describe(),
+                               "at": datetime.now().astimezone().isoformat(timespec="seconds")}
+                    return dict(run.fix, cached=False)
+            previous = verdict["reason"]
+        with self.lock:
+            run.fix = {"status": "refused", "reason": previous, "attempts": attempts,
+                       "provider": provider.describe(),
+                       "at": datetime.now().astimezone().isoformat(timespec="seconds")}
+            return dict(run.fix, cached=False)
+
+    def _verify_fix(self, run, problem_dir, code):
+        """Run the candidate fix against the same suite. Nothing is shown before this."""
+        settings = self.settings
+        run_dir = Path(tempfile.mkdtemp(prefix="fix-", dir=str(settings.runs_dir)))
+        try:
+            problem = Problem(problem_dir, run_dir)
+            box = sandbox_mod.make(run_dir, settings.backend)
+            source = run_dir / ("fix" + advice.suffix_for(run.language))
+            source.write_text(code, encoding="utf-8")
+            options = CheckOptions(
+                time_limit_ms=run.options.get("time_limit_ms"),
+                max_tests=settings.max_tests, minimise=False, timing=True,
+                timing_points=1, budget_s=settings.run_budget_s)
+            result = run_check(problem, source, options, wrap=box.wrap)
+            detail = result.detail or {}
+            if result.exit_code == 0:
+                return {"cleared": True, "tests_run": result.tests_run,
+                        "note": "cleared: %d oracle-checked tests, no counterexample, and "
+                                "the timing stage passed" % result.tests_run}
+            if detail.get("verdict") == "fail":
+                reason = ("it is still wrong on this input:\n%s\nexpected: %s\ngot     : %s"
+                          % ((detail.get("counterexample") or "").strip(),
+                             (detail.get("expected") or "").strip(),
+                             (detail.get("got") or "").strip()))
+            else:
+                timing = detail.get("timing") or {}
+                reason = ("the search cleared it but the timing stage did not: %s"
+                          % (timing.get("reason") or "too slow"))
+            return {"cleared": False, "tests_run": result.tests_run,
+                    "note": reason.splitlines()[0][:120], "reason": reason}
+        except (BuildError, ProblemError, sandbox_mod.SandboxUnavailable) as exc:
+            return {"cleared": False, "tests_run": 0, "note": "it would not run",
+                    "reason": "it would not run: %s" % getattr(exc, "message", exc)}
+        finally:
+            shutil.rmtree(run_dir, ignore_errors=True)
 
 
 def _clean_options(options, settings):

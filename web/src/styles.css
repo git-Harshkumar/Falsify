@@ -797,3 +797,19 @@ details.report pre { margin: 8px 0 0; }
   margin: 6px 0 3px;
 }
 .parse-why { margin-top: 6px; font-size: 11.5px; }
+
+/* ---- hints and fixes, on demand ---------------------------------------- */
+.advice { display: flex; flex-direction: column; gap: 10px; padding: 0 18px 14px; }
+.advice-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.advice-cost { font-size: 11.5px; }
+.verified-badge {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--pass);
+  color: var(--pass);
+  font-size: 10.5px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
