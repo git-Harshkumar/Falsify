@@ -84,6 +84,7 @@ class InputShape:
     list_start: object = None
     scalar_tokens: tuple = ()
     matrix: object = None          # (rows_token, cols_token, cols, start) or None
+    list2: object = None           # (count_token, start) for a second container, or None
     rest: bool = False             # the matrix rows run to the end of the input
     derived: str = ""              # where the layout came from, when not meta.json
 
@@ -115,14 +116,17 @@ class InputShape:
         if matrix is not None:
             matrix = (matrix.get("rows_token"), matrix.get("cols_token"),
                       matrix.get("cols"), matrix["start"])
+        second = fmt.get("list")
+        if second is not None:
+            second = (second["count_token"], second["start"])
         return cls(count_token=fmt.get("count_token"), list_start=fmt.get("list_start"),
                    scalar_tokens=tuple(fmt.get("scalar_tokens") or ()), matrix=matrix,
-                   rest=rest, derived=derived)
+                   list2=second, rest=rest, derived=derived)
 
     # -- description -------------------------------------------------------
     @property
     def has_list(self):
-        return self.list_start is not None
+        return self.list_start is not None or self.list2 is not None
 
     @property
     def has_container(self):
@@ -135,6 +139,9 @@ class InputShape:
             top = max(top, index + 1)
         for index in self.scalar_tokens:
             top = max(top, index + 1)
+        if self.list2 is not None:
+            count_token, start = self.list2
+            top = max(top, count_token + 1, start + 1)
         if self.matrix is not None:
             rows_token, cols_token, cols, start = self.matrix
             top = max(top, start + 1)
@@ -606,6 +613,14 @@ def _cpp_wrapper(source, method, params, mapping, return_info, shape, digest, ba
     lines.append("        return 3;")
     lines.append("    }")
 
+    if shape.list2 is not None:
+        lines.append("    long long n_list2 = std::stoll(tok[%d]);" % shape.list2[0])
+        lines.append("    if ((long long)tok.size() < %d + n_list2) {" % shape.list2[1])
+        lines.append('        std::cerr << "wrapper: the second count says " << n_list2')
+        lines.append('                  << " values but the input is too short\\n";')
+        lines.append("        return 3;")
+        lines.append("    }")
+
     length_var = None
     if shape.count_token is not None:
         length_var = "n_tokens"
@@ -985,6 +1000,12 @@ def _python_wrapper(source, entry_name, is_method, params, mapping, shape, diges
         "needs at least %d\\n' %% len(tok))" % minimum,
         "        return 3",
     ]
+    if shape.list2 is not None:
+        lines.append("    n_list2 = int(tok[%d])" % shape.list2[0])
+        lines.append("    if len(tok) < %d + n_list2:" % shape.list2[1])
+        lines.append("        _sys.stderr.write('wrapper: the second count says %d values "
+                     "but the input is too short\\n' % n_list2)")
+        lines.append("        return 3")
     if shape.count_token is not None:
         lines.append("    n_tokens = int(tok[%d])" % shape.count_token)
         if shape.list_start is not None:
@@ -1191,10 +1212,11 @@ def _map_params(params, shape, python=False):
             "the method takes %d list parameters (%s) and an input holds one list. A flat "
             "token stream cannot say where one list ends and the next begins; add a main()."
             % (len(lists), ", ".join(p.name or "?" for p in lists)))
-    if matrices and lists:
+    if matrices and lists and shape.list2 is None:
         raise SubmissionRefused(
-            "the method takes a nested vector and a vector (%s, %s), and this build fills one "
-            "container from the input: `format.matrix` or `format.list_start`, not both."
+            "the method takes a nested vector and a vector (%s, %s), and meta.json's `format` "
+            "describes one container. Add `format.list` = {count_token, start} for the second "
+            "one - the matrix keeps `format.matrix` - or give the solution a main()."
             % (matrices[0].name, lists[0].name))
     if len(matrices) > 1:
         raise SubmissionRefused(
@@ -1210,16 +1232,20 @@ def _map_params(params, shape, python=False):
                 "cols_token, start}, or give the solution a main()." % matrices[0].name)
         mapping.append(("matrix", shape.matrix[3], None))
     if lists:
-        if not shape.has_list:
+        if shape.list2 is not None:
+            # the second container: its own count, its own values
+            mapping.append(("list", shape.list2[1], "n_list2"))
+        elif not shape.has_list:
             raise SubmissionRefused(
                 "parameter `%s` is a vector but meta.json's `format` declares no list (no "
                 "list_start). Declare one, or give the solution a main()." % lists[0].name)
-        if shape.count_token is None:
+        elif shape.count_token is None:
             raise SubmissionRefused(
                 "meta.json's `format` has a list_start but no count_token, so the wrapper "
                 "cannot tell how long the list is. Declare count_token, or give the solution a "
                 "main().")
-        mapping.append(("list", shape.list_start, "n_tokens"))
+        else:
+            mapping.append(("list", shape.list_start, "n_tokens"))
 
     slots = sorted(shape.scalar_tokens)
     if len(scalars) != len(slots):
@@ -1252,6 +1278,8 @@ def _describe(shape, params, mapping):
     counted_by_matrix = shape.matrix is not None and shape.count_token == shape.matrix[0]
     if shape.count_token is not None and not counted_by_matrix:
         slots.append((shape.count_token, "token %d = the count" % shape.count_token))
+    if shape.list2 is not None:
+        slots.append((shape.list2[0], "token %d = the second count" % shape.list2[0]))
     for index, (param, (kind, first, _extra)) in enumerate(zip(params, mapping)):
         name = _local_name(param, index)
         if kind == "scalar":

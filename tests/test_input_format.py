@@ -449,5 +449,43 @@ class ShapeWithoutACountTest(unittest.TestCase):
         self.assertIn("Omit a key the shape does not have", text)
 
 
+@unittest.skipUnless(shutil.which("g++"), "needs g++ to build the wrapper")
+class TwoContainersTest(unittest.TestCase):
+    """A signature that takes a nested vector and a vector, which used to be refused.
+
+    "Maximum Profit from DAG Topological Order" is the shape: n, then m edges, then the
+    profit of each node. One container was all a format could describe, so this signature
+    could not be wrapped at all.
+    """
+
+    FORMAT = {"scalar_tokens": [0],
+              "matrix": {"rows_token": 1, "cols": 2, "start": 2},
+              "list": {"count_token": 8, "start": 9}}
+    SOURCE = """class Solution {
+public:
+    int maxProfit(int n, vector<vector<int>>& edges, vector<int>& profit) {
+        int total = 0;
+        for (int p : profit) total += p;
+        return total;
+    }
+};
+"""
+
+    def test_the_wrapper_fills_both_containers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            source = work / "solution.cpp"
+            source.write_text(self.SOURCE, encoding="utf-8")
+            plan = analyse(source, fake_problem(work, self.FORMAT))
+            self.assertIn("second count", plan.reads)
+            exe = work / "solution.exe"
+            build = subprocess.run(["g++", "-O2", "-std=c++17", "-o", str(exe),
+                                    str(plan.wrapper_path)], capture_output=True, text=True)
+            self.assertEqual(build.returncode, 0, build.stderr[:600])
+            done = subprocess.run([str(exe)], input="4 3 1 2 2 3 3 4 4 10 20 30 40\n",
+                                  capture_output=True, text=True)
+            self.assertEqual((done.returncode, done.stdout.strip()), (0, "100"), done.stderr)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

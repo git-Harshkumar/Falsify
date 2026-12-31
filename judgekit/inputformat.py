@@ -48,7 +48,7 @@ class FormatError(ValueError):
 
 LIST_KEYS = ("count_token", "list_start", "scalar_tokens")
 MATRIX_KEYS = ("rows_token", "cols_token", "cols", "rest", "start")
-KNOWN_KEYS = LIST_KEYS + ("matrix",)
+KNOWN_KEYS = LIST_KEYS + ("matrix", "list")
 
 EXAMPLES = (
     '{"count_token": 0, "list_start": 1}',
@@ -115,6 +115,14 @@ def validate(fmt):
                               % out["scalar_tokens"])
     if "matrix" in fmt:
         out["matrix"] = _matrix(fmt["matrix"])
+    if "list" in fmt:
+        # a second container, for a signature that takes two: a matrix and a flat list,
+        # say. Without it the two could not both be filled and the reply was refused.
+        out["list"] = _list_slot(fmt["list"])
+        if "list_start" in out:
+            raise FormatError("meta.format declares `list_start` and `list` at once; use "
+                              "`list` for the second container and `list_start` for the only "
+                              "one")
     if not out:
         raise FormatError("meta.format is empty, so nothing says where the tokens go")
     if "list_start" in out and "count_token" not in out:
@@ -123,6 +131,27 @@ def validate(fmt):
     if "list_start" in out and "matrix" in out:
         raise FormatError("meta.format declares a flat list (`list_start`) and a `matrix` "
                           "at once; one parameter is filled from one of them")
+    return out
+
+
+def _list_slot(raw):
+    """The second container: a count token and where its values begin."""
+    if not isinstance(raw, dict):
+        raise FormatError('meta.format.list must be an object, e.g. '
+                          '{"count_token": 3, "start": 4}')
+    unknown = sorted(set(raw) - {"count_token", "start"})
+    if unknown:
+        raise FormatError("meta.format.list has %s; the keys it reads are count_token, start"
+                          % ", ".join(unknown))
+    for key in ("count_token", "start"):
+        if key not in raw:
+            raise FormatError("meta.format.list needs `%s`: where the count sits and where "
+                              "the values begin" % key)
+    out = {}
+    for key in ("count_token", "start"):
+        out[key] = _as_int(raw[key], "meta.format.list.%s" % key)
+        if out[key] < 0:
+            raise FormatError("meta.format.list.%s is negative (%d)" % (key, out[key]))
     return out
 
 
@@ -250,6 +279,24 @@ def consumes(fmt, text):
                                  % (rows, cols, start, end + 1, total))
                 for index in range(start, end + 1):
                     used.setdefault(index, "a value")
+        if "list" in fmt:
+            second = fmt["list"]
+            second_count = number(second["count_token"], "the second count")
+            grab(second["count_token"], "the second count")
+            second_start = second["start"]
+            if second_count < 0:
+                raise _Short("the count at token %d is %d"
+                             % (second["count_token"], second_count))
+            second_end = second_start + second_count - 1
+            if second_end >= total:
+                raise _Short("the count at token %d says %d value(s) from token %d, so the "
+                             "input needs %d token(s) and has %d"
+                             % (second["count_token"], second_count, second_start,
+                                second_end + 1, total))
+            for index in range(second_start, second_end + 1):
+                used.setdefault(index, "a value")
+            start = second_start if start is None else min(start, second_start)
+            end = second_end if end is None else max(end, second_end)
         for index in fmt.get("scalar_tokens", ()):
             grab(index, "a scalar")
     except _Short as exc:
@@ -280,6 +327,9 @@ def describe(fmt):
         parts.append("token %d = a scalar" % index)
     if "list_start" in fmt:
         parts.append("the values from token %d" % fmt["list_start"])
+    if "list" in fmt:
+        parts.append("%d values from token %d (the second container)"
+                     % (fmt["list"]["count_token"], fmt["list"]["start"]))
     matrix = fmt.get("matrix")
     if matrix:
         if matrix.get("rest"):
