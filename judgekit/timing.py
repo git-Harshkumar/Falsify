@@ -188,6 +188,10 @@ def _one_line(text, width=140):
     return line[:width]
 
 
+# 64 MiB: far past any legitimate answer, so the cap only catches a runaway loop
+TIMING_OUTPUT_LIMIT = 64 << 20
+
+
 def _measure(problem, cmd, target_n, limit_ms, tag, seed=0, wrap=None, ran_ok=False):
     """Generate one legal input of about target_n, validate it, and time the run."""
     try:
@@ -199,7 +203,12 @@ def _measure(problem, cmd, target_n, limit_ms, tag, seed=0, wrap=None, ran_ok=Fa
     valid, why = problem.validate(text)
     if not valid:
         return Point(target_n, n, 0, "invalid", why or "the validator rejected it")
-    run = run_command(cmd, text, limit_ms, problem.workdir / tag, wrap=wrap)
+    # Timing measures how long the program runs, not how much it prints. A problem whose
+    # answer is one token per row writes megabytes at the declared maximum, and the
+    # default 1 MiB cap killed it and called it "flooded stdout" - a correct solution
+    # reported as broken, which then masked the sizes it should have measured.
+    run = run_command(cmd, text, limit_ms, problem.workdir / tag, wrap=wrap,
+                      output_limit=TIMING_OUTPUT_LIMIT)
     if run.status == "timeout":
         return Point(target_n, n, run.elapsed_ms, "timeout", run.detail)
     if run.status == "output_limit":
