@@ -21,6 +21,7 @@ export default function Verdict({
   elapsed,
   code,
   language,
+  docked = false,
 }: {
   run: RunState;
   view: RunView;
@@ -28,6 +29,10 @@ export default function Verdict({
   elapsed: number;
   code: string;
   language: string;
+  /** Docked under the results panel: the panel above already carries the verdict and the
+   *  counterexample, so the band keeps only what the panel does not - the actions, the
+   *  three buttons and their answers, the plan and the report. */
+  docked?: boolean;
 }) {
   const [planOpen, setPlanOpen] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
@@ -144,18 +149,22 @@ export default function Verdict({
   if (running) {
     const label = run.status === "queued" ? "QUEUED" : failed ? "STOPPING" : "SEARCHING";
     return (
-      <div className={`vb-band running ${failed ? "hit" : ""}`}>
-        <div className="vb-head">
-          <span className="vb-state">
-            <span className="vb-pulse" aria-hidden="true" />
-            <span className="vb-state-label mono">{label}</span>
-          </span>
-          <span className="vb-meta mono">
-            {active ? `${active} \u00b7 ` : ""}
-            {view.attempts.length}
-            {view.planned ? ` of ${view.planned}` : ""} tests
-            {elapsed ? ` \u00b7 ${elapsed.toFixed(1)}s` : ""}
-          </span>
+      <div className={`vb-band running ${failed ? "hit" : ""} ${docked ? "docked" : ""}`}>
+        <div className={`vb-head ${docked ? "actions-only" : ""}`}>
+          {!docked && (
+            <>
+              <span className="vb-state">
+                <span className="vb-pulse" aria-hidden="true" />
+                <span className="vb-state-label mono">{label}</span>
+              </span>
+              <span className="vb-meta mono">
+                {active ? `${active} \u00b7 ` : ""}
+                {view.attempts.length}
+                {view.planned ? ` of ${view.planned}` : ""} tests
+                {elapsed ? ` \u00b7 ${elapsed.toFixed(1)}s` : ""}
+              </span>
+            </>
+          )}
           <div className="vb-actions">
             <button className="btn sm ghost" type="button" onClick={() => setPlanOpen((v) => !v)}>
               {planOpen ? "Hide plan" : "Show plan"}
@@ -191,14 +200,18 @@ export default function Verdict({
   const found = d.found_by ? `found by ${d.found_by.shape} seed ${d.found_by.seed}` : "";
 
   return (
-    <div className={`vb-band done ${pass ? "pass" : "fail"}`}>
-      <div className="vb-head" key={run.status}>
-        <KindBadge verdict={d.verdict} kind={d.kind} size="lg" />
-        <span className="vb-meta mono">
-          {d.tests_run} oracle-checked tests
-          {found ? ` \u00b7 ${found}` : ""}
-          {result.elapsed_s ? ` \u00b7 ${result.elapsed_s}s` : ""}
-        </span>
+    <div className={`vb-band done ${pass ? "pass" : "fail"} ${docked ? "docked" : ""}`}>
+      <div className={`vb-head ${docked ? "actions-only" : ""}`} key={run.status}>
+        {!docked && (
+          <>
+            <KindBadge verdict={d.verdict} kind={d.kind} size="lg" />
+            <span className="vb-meta mono">
+              {d.tests_run} oracle-checked tests
+              {found ? ` \u00b7 ${found}` : ""}
+              {result.elapsed_s ? ` \u00b7 ${result.elapsed_s}s` : ""}
+            </span>
+          </>
+        )}
         <div className="vb-actions">
           {slug && <CopyLink slug={slug} compact />}
           {slug && (
@@ -217,7 +230,15 @@ export default function Verdict({
         </div>
       </div>
 
-      {pass ? (
+      {docked ? (
+        pass ? (
+          <div className="vb-body">
+            <div className="vb-side">
+              <TimingTable detail={d} />
+            </div>
+          </div>
+        ) : null
+      ) : pass ? (
         <div className="vb-body">
           <div className="vb-main">
             <div className="mini-line">

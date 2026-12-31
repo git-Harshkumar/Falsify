@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { CSSProperties, PointerEvent as ReactPointerEvent, KeyboardEvent as ReactKeyboardEvent } from "react";
 import { api, ApiError } from "../api";
 import type { Example, Health, Problem } from "../types";
 import { readEvents, useRunner, type RunState } from "../hooks/useRunner";
@@ -6,6 +7,8 @@ import Markdown from "./Markdown";
 import Verdict from "./Verdict";
 import CodeEditor from "./CodeEditor";
 import NewProblem from "./NewProblem";
+import PlanRows from "./PlanRows";
+import ResultsPanel from "./ResultsPanel";
 import Reveal from "./Reveal";
 
 function params() {
@@ -92,6 +95,19 @@ function writeDraft(id: string, draft: Draft) {
   }
 }
 
+type DescTab = "description" | "editorial" | "solutions" | "submissions";
+
+const DESC_TABS: { id: DescTab; label: string }[] = [
+  { id: "description", label: "Description" },
+  { id: "editorial", label: "Editorial" },
+  { id: "solutions", label: "Solutions" },
+  { id: "submissions", label: "Submissions" },
+];
+
+function clamp(value: number, lo: number, hi: number) {
+  return Math.min(Math.max(value, lo), Math.max(lo, hi));
+}
+
 export default function Workbench({ health }: { health: Health | null }) {
   const [problems, setProblems] = useState<Problem[]>([]);
   const [problemId, setProblemId] = useState<string>(params().get("problem") ?? "");
@@ -105,10 +121,20 @@ export default function Workbench({ health }: { health: Health | null }) {
   const [error, setError] = useState<{ code: string; message: string } | null>(null);
   const [composing, setComposing] = useState(false);
   const [history, setHistory] = useState<HistoryItem[]>([]);
+  const [descTab, setDescTab] = useState<DescTab>("description");
+  const [railOpen, setRailOpen] = useState(() => window.innerWidth > 1023);
+  // the two splits: the description's width, and how much of the right column the
+  // results get. null means "the default from the stylesheet".
+  const [descW, setDescW] = useState<number | null>(null);
+  const [resH, setResH] = useState<number | null>(null);
   const scrolled = useRef(false);
   const autoRan = useRef(false);
   const seenRun = useRef<string | null>(null);
   const bandRef = useRef<HTMLDivElement | null>(null);
+  const mainRef = useRef<HTMLDivElement | null>(null);
+  const descRef = useRef<HTMLElement | null>(null);
+  const rightRef = useRef<HTMLDivElement | null>(null);
+  const resultsRef = useRef<HTMLDivElement | null>(null);
   // what the editor last received from a bundled example, so switching to a
   // problem that has none can clear it instead of showing another problem's code
   const exampleCode = useRef("");
@@ -186,6 +212,15 @@ export default function Workbench({ health }: { health: Health | null }) {
     await start({ problem_id: problemId, language, code, options: { minimise, timing } });
   }, [problemId, code, running, start, language, minimise, timing]);
 
+  // ---- the problem rail is a drawer on a narrow screen: never leave it open over the page
+  useEffect(() => {
+    const onResize = () => {
+      if (window.innerWidth <= 1023) setRailOpen(false);
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
   // ---- keyboard: run from anywhere in the workbench
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -221,7 +256,7 @@ export default function Workbench({ health }: { health: Health | null }) {
     if (!scrolled.current) {
       scrolled.current = true;
       window.setTimeout(
-        () => bandRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }),
+        () => bandRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }),
         160,
       );
     }
@@ -250,6 +285,7 @@ export default function Workbench({ health }: { health: Health | null }) {
     }
     setComposing(false);
     setProblemId(id);
+    setDescTab("description");
     reset();
     setError(null);
   };
@@ -286,9 +322,86 @@ export default function Workbench({ health }: { health: Health | null }) {
     setError(null);
   }
 
+  function restoreRun(h: HistoryItem) {
+    restore(h.state);
+    setProblemId(h.problemId);
+    setCode(h.code);
+    setLanguage(h.language);
+    draftFor.current = h.problemId;
+    writeDraft(h.problemId, { code: h.code, language: h.language });
+  }
+
+  // ---- the two drag handles. A pointer drag sets a pixel width; the keyboard can nudge
+  // the same value, and a double click goes back to the stylesheet's default.
+  function dragDesc(e: ReactPointerEvent) {
+    const box = mainRef.current?.getBoundingClientRect();
+    if (!box) return;
+    e.preventDefault();
+    const move = (ev: PointerEvent) => setDescW(clamp(ev.clientX - box.left, 320, box.width - 420));
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      document.body.classList.remove("split-x");
+    };
+    document.body.classList.add("split-x");
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  }
+
+  function dragResults(e: ReactPointerEvent) {
+    const box = rightRef.current?.getBoundingClientRect();
+    if (!box) return;
+    e.preventDefault();
+    const move = (ev: PointerEvent) =>
+      setResH(clamp(box.bottom - ev.clientY, 140, box.height - 200));
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      document.body.classList.remove("split-y");
+    };
+    document.body.classList.add("split-y");
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  }
+
+  function nudgeDesc(e: ReactKeyboardEvent) {
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    e.preventDefault();
+    const box = mainRef.current?.getBoundingClientRect();
+    const now = descRef.current?.getBoundingClientRect().width ?? 0;
+    if (!box) return;
+    setDescW(clamp(now + (e.key === "ArrowRight" ? 24 : -24), 320, box.width - 420));
+  }
+
+  function nudgeResults(e: ReactKeyboardEvent) {
+    if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+    e.preventDefault();
+    const box = rightRef.current?.getBoundingClientRect();
+    const now = resultsRef.current?.getBoundingClientRect().height ?? 0;
+    if (!box) return;
+    setResH(clamp(now + (e.key === "ArrowUp" ? 24 : -24), 140, box.height - 200));
+  }
+
+  const mainStyle = descW ? ({ "--desc-w": `${descW}px` } as CSSProperties) : undefined;
+  const rightStyle = resH ? ({ "--res-h": `${resH}px` } as CSSProperties) : undefined;
+
   return (
     <div className="wb">
       <div className="wb-bar">
+        <button
+          className="rail-toggle"
+          type="button"
+          onClick={() => setRailOpen((v) => !v)}
+          aria-expanded={railOpen}
+          aria-label={railOpen ? "hide the problem list" : "show the problem list"}
+        >
+          <span className="rail-toggle-bars" aria-hidden="true">
+            <i />
+            <i />
+            <i />
+          </span>
+          <span className="mono">problems</span>
+        </button>
         <div className="wb-title">
           <span className="t">{composing ? "new problem" : (problem?.name ?? "Loading problems...")}</span>
           <span className="s">
@@ -300,37 +413,6 @@ export default function Workbench({ health }: { health: Health | null }) {
           </span>
         </div>
         <div className="wb-actions">
-          {!composing && examples.length > 0 && (
-            <div className="seg" title="load one of the bundled solutions">
-              {examples.map((ex) => (
-                <button
-                  key={ex.label}
-                  className={
-                    code === ex.code && language === (ex.language === "python" ? "python" : "cpp")
-                      ? "on"
-                      : ""
-                  }
-                  onClick={() => {
-                    setCode(ex.code);
-                    setLanguage(ex.language === "python" ? "python" : "cpp");
-                  }}
-                >
-                  {ex.label}
-                </button>
-              ))}
-            </div>
-          )}
-          <div className="seg">
-            <button className={language === "cpp" ? "on" : ""} onClick={() => setLanguage("cpp")}>
-              C++
-            </button>
-            <button
-              className={language === "python" ? "on" : ""}
-              onClick={() => setLanguage("python")}
-            >
-              Python
-            </button>
-          </div>
           <label className="check mono">
             <input type="checkbox" checked={minimise} onChange={(e) => setMinimise(e.target.checked)} />
             <span>minimise</span>
@@ -340,23 +422,12 @@ export default function Workbench({ health }: { health: Health | null }) {
             <span>timing</span>
           </label>
           <button
-            className={`btn primary runbtn ${running ? "busy" : ""}`}
-            onClick={() => void startRun()}
-            disabled={!ready || running || starting || !code || composing}
-            title={`${MOD} + Enter`}
+            className={`btn sm ghost ${composing ? "on" : ""}`}
+            type="button"
+            onClick={openComposer}
+            title="paste a statement and its samples, and have a suite generated for it"
           >
-            {running || starting ? (
-              <>
-                <span className="spin" />
-                <span className="runbtn-label">running</span>
-                {elapsed > 0 && <span className="runbtn-clock mono">{elapsed.toFixed(1)}s</span>}
-              </>
-            ) : (
-              <>
-                Run
-                <span className="kbd">{MOD}&#8629;</span>
-              </>
-            )}
+            + new problem
           </button>
         </div>
       </div>
@@ -371,135 +442,281 @@ export default function Workbench({ health }: { health: Health | null }) {
         </div>
       )}
 
-      <div ref={bandRef} className="wb-band-slot">
-        <Verdict
-          run={run}
-          view={view}
-          running={running}
-          elapsed={elapsed}
-          code={code}
-          language={language === "cpp" ? "C++" : "Python"}
-        />
-      </div>
-
-      {(error || run.error) && (
+      {error && (
         <div className="error-box">
-          <span className="t">{((error ?? run.error)?.code ?? "failed").replace(/_/g, " ").toUpperCase()}</span>
-          {(error ?? run.error)?.message}
+          <span className="t">{error.code.replace(/_/g, " ").toUpperCase()}</span>
+          {error.message}
         </div>
       )}
 
-      <div className="wb-grid">
-        <aside className="pane">
-          <div className="pane-head">
+      <div className="wb-body">
+        <aside className={`wb-rail ${railOpen ? "open" : ""}`} aria-label="problems">
+          <div className="rail-head">
             <span>problems</span>
-            <span className="pane-tools">
-              <span>{problems.length}</span>
+            <span className="mono">{problems.length}</span>
+          </div>
+          <div className="rail-list">
+            {problems.map((p) => (
               <button
-                className={`mini-btn ${composing ? "on" : ""}`}
-                title="paste a statement and its samples, and have a suite generated for it"
-                onClick={openComposer}
+                key={p.id}
+                className={`problem-item ${p.id === problemId && !composing ? "on" : ""}`}
+                onClick={() => pickProblem(p.id)}
               >
-                + new
+                <span className="pn">
+                  {p.name}
+                  {p.source === "custom" && <span className="tag">custom</span>}
+                </span>
+                <span className="pl">{p.limits}</span>
               </button>
-            </span>
+            ))}
           </div>
-          <div className="pane-body flush problems">
-            <div className="problem-list">
-              {problems.map((p) => (
-                <button
-                  key={p.id}
-                  className={`problem-item ${p.id === problemId && !composing ? "on" : ""}`}
-                  onClick={() => pickProblem(p.id)}
-                >
-                  <span className="pn">
-                    {p.name}
-                    {p.source === "custom" && <span className="tag">custom</span>}
-                  </span>
-                  <span className="pl">{p.limits}</span>
-                </button>
-              ))}
-            </div>
+          <div className="rail-foot mono dim2">
+            {MOD} + Enter runs &middot; results stay in this tab
           </div>
+        </aside>
+        {railOpen && <div className="rail-scrim" onClick={() => setRailOpen(false)} aria-hidden="true" />}
 
-          {!composing && (
-            <>
-              <div className="pane-head history-head">
-                <span>history</span>
-                <span>{history.length ? `${history.length} this session` : "empty"}</span>
-              </div>
-              <div className="pane-body flush history">
-                {history.length === 0 && <div className="empty sm">Runs you finish land here.</div>}
-                {history.map((h) => (
+        {composing ? (
+          <div className="wb-compose">
+            <NewProblem health={health} onCancel={() => setComposing(false)} onReady={onCustomReady} />
+          </div>
+        ) : (
+          <div className="wb-main" ref={mainRef} style={mainStyle}>
+            <section className="wb-desc" ref={descRef}>
+              <div className="panel-tabs" role="tablist" aria-label="problem">
+                {DESC_TABS.map((t) => (
                   <button
-                    key={h.id}
-                    className={`history-item ${run.id === h.id ? "on" : ""}`}
-                    onClick={() => {
-                      restore(h.state);
-                      setProblemId(h.problemId);
-                      setCode(h.code);
-                      setLanguage(h.language);
-                      draftFor.current = h.problemId;
-                      writeDraft(h.problemId, { code: h.code, language: h.language });
-                    }}
+                    key={t.id}
+                    role="tab"
+                    aria-selected={descTab === t.id}
+                    className={`ptab ${descTab === t.id ? "on" : ""}`}
+                    onClick={() => setDescTab(t.id)}
                   >
-                    <span className={`dot ${h.verdict === "pass" ? "ok" : "bad"}`} />
-                    <span className="hi-main">
-                      <span className="hi-name">{h.problemName}</span>
-                      <span className="hi-meta mono">
-                        {new Date(h.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
-                        {" \u00b7 "}
-                        {h.tests} tests
-                      </span>
-                    </span>
-                    <span className={`hi-verdict mono ${h.verdict}`}>
-                      {h.verdict === "pass" ? "pass" : "fail"}
-                    </span>
+                    {t.label}
                   </button>
                 ))}
               </div>
-            </>
-          )}
-        </aside>
 
-        {composing ? (
-          <NewProblem health={health} onCancel={() => setComposing(false)} onReady={onCustomReady} />
-        ) : (
-          <>
-            <section className="pane">
-              <div className="pane-head">
-                <span>statement</span>
-                <span>{problem?.samples.length ?? 0} samples</span>
-              </div>
-              <div className="pane-body">
-                {problem ? <Markdown text={problem.statement} /> : <div className="empty">loading</div>}
-                {problem && problem.samples.length > 0 && (
-                  <div className="samples">
-                    {problem.samples.slice(0, 3).map((s, i) => (
-                      <Sample key={i} index={i + 1} input={s.input} output={s.output} />
+              <div className="desc-body">
+                {descTab === "description" && (
+                  <>
+                    {problem ? (
+                      <Markdown text={problem.statement} />
+                    ) : (
+                      <div className="empty">loading</div>
+                    )}
+                    {problem && problem.samples.length > 0 && (
+                      <div className="samples">
+                        {problem.samples.slice(0, 3).map((s, i) => (
+                          <Sample key={i} index={i + 1} input={s.input} output={s.output} />
+                        ))}
+                      </div>
+                    )}
+                  </>
+                )}
+
+                {descTab === "editorial" && (
+                  <div className="editorial">
+                    <div className="input-label">what the judge does to this problem</div>
+                    <div className="facts-grid">
+                      <div className="fact-row">
+                        <span className="k mono">limits</span>
+                        <span className="v mono">{problem?.limits ?? "\u2014"}</span>
+                      </div>
+                      <div className="fact-row">
+                        <span className="k mono">time limit</span>
+                        <span className="v mono">{problem ? `${problem.time_limit_ms} ms per run` : "\u2014"}</span>
+                      </div>
+                      <div className="fact-row">
+                        <span className="k mono">oracle bound</span>
+                        <span className="v mono">{problem ? `n \u2264 ${problem.oracle_max_n}` : "\u2014"}</span>
+                      </div>
+                      <div className="fact-row">
+                        <span className="k mono">input file</span>
+                        <span className="v mono">{problem?.multi_test ? "several cases" : "one case"}</span>
+                      </div>
+                    </div>
+                    <p className="dim">
+                      The suite is built from the limits, not from the samples: every shape in the
+                      plan runs at the sizes the limits allow, and each answer is checked against a
+                      brute-force oracle. A shape the declared bounds cannot express is rejected and
+                      shown as such.
+                    </p>
+                    {view.shapes.length > 0 ? (
+                      <div className="editorial-plan">
+                        <div className="input-label">
+                          search plan &middot; {view.shapes.length} shapes, {view.planned} tests
+                        </div>
+                        <PlanRows shapes={view.shapes} attempts={view.attempts} active={null} running={running} />
+                      </div>
+                    ) : (
+                      <div className="dim2 mono small">the plan appears here once a run starts</div>
+                    )}
+                  </div>
+                )}
+
+                {descTab === "solutions" && (
+                  <div className="sol-list">
+                    {examples.length === 0 && (
+                      <div className="empty">this problem ships no example solutions</div>
+                    )}
+                    {examples.map((ex) => {
+                      const loaded =
+                        code === ex.code && language === (ex.language === "python" ? "python" : "cpp");
+                      return (
+                        <div key={ex.label} className={`sol ${loaded ? "on" : ""}`}>
+                          <div className="sol-head">
+                            <span className="mono sol-name">{ex.label}</span>
+                            <span className="mono dim2 sol-meta">
+                              {ex.language === "python" ? "Python 3" : "C++17"} &middot;{" "}
+                              {ex.code.split("\n").length} lines
+                            </span>
+                            <button
+                              className="btn sm ghost"
+                              type="button"
+                              onClick={() => {
+                                setCode(ex.code);
+                                setLanguage(ex.language === "python" ? "python" : "cpp");
+                              }}
+                            >
+                              {loaded ? "in the editor" : "load"}
+                            </button>
+                          </div>
+                          <pre className="sol-code mono">{ex.code}</pre>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {descTab === "submissions" && (
+                  <div className="subs">
+                    {history.length === 0 && (
+                      <div className="empty">runs you finish land here, for this session</div>
+                    )}
+                    {history.map((h) => (
+                      <button
+                        key={h.id}
+                        className={`sub ${run.id === h.id ? "on" : ""}`}
+                        onClick={() => restoreRun(h)}
+                      >
+                        <span className={`dot ${h.verdict === "pass" ? "ok" : "bad"}`} />
+                        <span className="sub-main">
+                          <span className="sub-name">{h.problemName}</span>
+                          <span className="mono dim2 sub-meta">
+                            {new Date(h.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                            {" \u00b7 "}
+                            {h.tests} tests &middot; {h.language === "cpp" ? "C++" : "Python"}
+                          </span>
+                        </span>
+                        <span className={`mono sub-verdict ${h.verdict}`}>
+                          {h.verdict === "pass" ? "pass" : "fail"}
+                        </span>
+                      </button>
                     ))}
                   </div>
                 )}
               </div>
             </section>
 
-            <section className="pane code-pane">
-              <div className="pane-head">
-                <span>submission</span>
-                <span className="pane-head-right">
-                  {language === "cpp" ? "C++17" : "Python 3"}
-                  <span className="kbd">{MOD}&#8629;</span>
-                </span>
+            <div
+              className="gutter-v"
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="resize the description"
+              tabIndex={0}
+              onPointerDown={dragDesc}
+              onKeyDown={nudgeDesc}
+              onDoubleClick={() => setDescW(null)}
+              title="drag to resize, double click to reset"
+            />
+
+            <div className="wb-right" ref={rightRef} style={rightStyle}>
+              <section className="editor-pane">
+                <div className="editor-head">
+                  <span className="label">submission</span>
+                  <span className="mono dim2 editor-lang">
+                    {language === "cpp" ? "C++17" : "Python 3"}
+                  </span>
+                  <div className="editor-tools">
+                    <div className="seg">
+                      <button className={language === "cpp" ? "on" : ""} onClick={() => setLanguage("cpp")}>
+                        C++
+                      </button>
+                      <button
+                        className={language === "python" ? "on" : ""}
+                        onClick={() => setLanguage("python")}
+                      >
+                        Python
+                      </button>
+                    </div>
+                    <button
+                      className={`btn primary runbtn ${running ? "busy" : ""}`}
+                      onClick={() => void startRun()}
+                      disabled={!ready || running || starting || !code || composing}
+                      title={`${MOD} + Enter`}
+                    >
+                      {running || starting ? (
+                        <>
+                          <span className="spin" />
+                          <span className="runbtn-label">running</span>
+                          {elapsed > 0 && <span className="runbtn-clock mono">{elapsed.toFixed(1)}s</span>}
+                        </>
+                      ) : (
+                        <>
+                          Run
+                          <span className="kbd">{MOD}&#8629;</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+                <CodeEditor value={code} onChange={setCode} onRun={() => void startRun()} running={running} />
+              </section>
+
+              <div
+                className="gutter-h"
+                role="separator"
+                aria-orientation="horizontal"
+                aria-label="resize the results"
+                tabIndex={0}
+                onPointerDown={dragResults}
+                onKeyDown={nudgeResults}
+                onDoubleClick={() => setResH(null)}
+                title="drag to resize, double click to reset"
+              />
+
+              <div ref={resultsRef} className={`results-col ${run.status === "idle" ? "idle" : ""}`}>
+                <ResultsPanel
+                  run={run}
+                  view={view}
+                  result={run.result}
+                  problem={problem}
+                  running={running}
+                  elapsed={elapsed}
+                />
+                <div ref={bandRef} className="wb-band-slot">
+                  <Verdict
+                    run={run}
+                    view={view}
+                    running={running}
+                    elapsed={elapsed}
+                    code={code}
+                    language={language === "cpp" ? "C++" : "Python"}
+                    docked
+                  />
+                </div>
               </div>
-              <CodeEditor value={code} onChange={setCode} onRun={() => void startRun()} running={running} />
-            </section>
-          </>
+            </div>
+          </div>
         )}
       </div>
 
       <Reveal className="wb-foot">
         <span className="mono dim2">
-          {health ? `sandbox: ${health.execution.backend ?? "none"}${health.execution.jail ? " (jailed)" : ""}` : "checking sandbox"}
+          {health
+            ? `sandbox: ${health.execution.backend ?? "none"}${health.execution.jail ? " (jailed)" : ""}`
+            : "checking sandbox"}
         </span>
         <span className="mono dim2">
           {MOD} + Enter runs &middot; results stay in this tab for the session
