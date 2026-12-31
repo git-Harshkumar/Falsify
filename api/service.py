@@ -711,6 +711,11 @@ class Service:
                     run.harden = result
                 return dict(result, cached=False)
             previous = attack["reason"]
+            if round_number == HARDEN_ROUNDS:
+                # the last round has no round after it to attack a replacement in, so
+                # asking for one would only make the refusal describe a program that was
+                # never run
+                break
             try:
                 reply = provider.complete_text(
                     advice.fix_prompt(failure, previous), round_number, role="fix",

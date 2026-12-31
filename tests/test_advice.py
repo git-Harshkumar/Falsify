@@ -245,6 +245,38 @@ class HardenTest(unittest.TestCase):
         self.assertIn("expected:", result["reason"])
         self.assertNotIn("code", result)
 
+    def test_the_last_round_does_not_ask_for_an_answer_it_never_attacks(self):
+        """A replacement asked for after the final attack would never be run, so the
+        refusal would describe a program the harness had not seen."""
+        self._fix_fixture(CHEAT)
+        run = self._run()
+        asked = []
+        real = self.service._advice_provider
+
+        def counting():
+            provider = real()
+
+            class Counted:
+                def complete_text(self, prompt, attempt, **kw):
+                    asked.append(attempt)
+                    return provider.complete_text(prompt, attempt, **kw)
+
+                def describe(self):
+                    return provider.describe()
+
+            return Counted()
+
+        self.service._advice_provider = counting
+        try:
+            result = self.service.harden(run.id)
+        finally:
+            self.service._advice_provider = real
+        self.assertEqual(result["status"], "refused", result)
+        self.assertEqual(len(asked), 4,
+                         "five attacks leave four replacements: %r" % (asked,))
+        self.assertEqual(asked, [1, 2, 3, 4])
+        self.assertIn("it is still wrong on this input", result["reason"])
+
     def test_a_verified_fix_starts_from_there_and_survives_round_one(self):
         self._fix_fixture((ROOT / "solutions" / "star_graph_class_only_correct.cpp")
                           .read_text(encoding="utf-8"))
