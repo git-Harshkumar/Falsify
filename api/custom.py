@@ -11,9 +11,14 @@
 
 This is the only part of the API that spends money, so it is the strictest part:
 
-  * nothing is generated twice. The key covers the statement and every sample, so
-    the same problem submitted again is served from disk and never reaches the
-    model. A cache hit costs nothing and does not count against a cap.
+  * nothing is generated twice. The key covers the statement, every sample AND
+    CONTRACT_VERSION, so the same problem submitted again is served from disk and
+    never reaches the model, while a suite built under an older contract is not
+    served at all. A cache hit costs nothing and does not count against a cap.
+  * a suite built under an older contract is set aside on load, not listed and not
+    runnable: an old suite can be missing something the current contract requires,
+    and serving it puts the same refusal back in front of someone with no way to
+    tell why. The folder is moved to `<JUDGE_CUSTOM_DIR>/.stale/`, never deleted.
   * a request that cannot work is refused before the first model call: no key, no
     samples, too much text, too many samples, over a cap.
   * the caps are numbers in this file's settings, reported by limits() to
@@ -46,6 +51,10 @@ from judgekit.spec import _clean_input, _clean_output
 
 # Ids are what the client sends back, so they are as plain as a bundled one.
 ALPHABET = "abcdefghijkmnpqrstuvwxyz23456789"
+
+# Suites built under an older CONTRACT_VERSION go here instead of the catalog.
+STALE_DIR = ".stale"
+FIRST_CONTRACT = "1"
 
 
 class CustomError(Exception):
@@ -157,6 +166,7 @@ class CustomProblem:
     created: str
     attempts: int
     provider: str
+    contract: str = ""              # CONTRACT_VERSION the suite was built under
 
     def catalog(self):
         """The shape api/catalog.py gives a bundled problem, plus where it came from."""
@@ -236,6 +246,7 @@ class CustomProblems:
         self.dir = Path(settings.custom_dir).expanduser()
         self.dir.mkdir(parents=True, exist_ok=True)
         self.problems = {}
+        self.stale = {}                   # problem id -> the contract it was built under
         self.jobs = {}
         self.pending = {}                 # cache key -> job id, while generating
         self.lock = threading.Lock()
@@ -267,6 +278,7 @@ class CustomProblems:
                 "today": self.day_count,
                 "per_day": settings.custom_per_day,
                 "cached": len(self.problems),
+                "set_aside": len(self.stale),
                 "generated": self.totals["generated"],
                 "cache_hits": self.totals["cache_hits"],
                 "refused": self.totals["refused"],
@@ -323,7 +335,33 @@ class CustomProblems:
                 problem = self._problem_from_record(folder, data)
             except (OSError, ValueError, KeyError):
                 continue
+            if problem.contract != CONTRACT_VERSION:
+                self._set_aside(folder, problem)
+                continue
             self.problems[problem.id] = problem
+
+    def _set_aside(self, folder, problem):
+        """Move a suite built under an older contract out of the catalog.
+
+        Not deleted: the folder is the record of what the model wrote, and moving it
+        back is a rename. It is not loaded, so it cannot be listed or run by id, which
+        is the point - a suite built under an older contract can be missing something
+        the current one requires (a `format`, before contract 2), and serving it puts
+        the same refusal back in front of someone with no way to see why.
+        """
+        self.stale[problem.id] = problem.contract or FIRST_CONTRACT
+        target = self.dir / STALE_DIR / folder.name
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if target.exists():
+                shutil.rmtree(target, ignore_errors=True)
+            os.replace(folder, target)
+        except OSError:
+            pass                 # a read-only cache still must not serve it
+
+    def stale_reason(self, problem_id):
+        """The older contract a set-aside suite was built under, or ""."""
+        return self.stale.get(problem_id, "")
 
     def _problem_from_record(self, folder, data):
         meta_path = Path(folder) / "problem" / "meta.json"
@@ -340,7 +378,10 @@ class CustomProblems:
             multi_test=bool(meta.get("multi_test", False)),
             created=data.get("created", ""),
             attempts=int(data.get("attempts", 0)),
-            provider=data.get("provider", ""))
+            provider=data.get("provider", ""),
+            # A record written before contract versions were stamped in it is a
+            # contract 1 record: that is the only version that ever shipped.
+            contract=str(data.get("contract") or FIRST_CONTRACT))
 
     def cached(self, key):
         for problem in self.problems.values():
@@ -473,6 +514,7 @@ class CustomProblems:
             record = {
                 "id": problem_id,
                 "key": job.key,
+                "contract": CONTRACT_VERSION,
                 "statement": job.statement,
                 "samples": job.samples,
                 "name": meta.get("name", problem_id),

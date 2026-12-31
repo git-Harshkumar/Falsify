@@ -1,3 +1,28 @@
+# A custom suite built under an older contract is set aside, not listed and runnable
+
+The cache key was never the problem: `cache_key` hashes the statement, every sample
+**and** `CONTRACT_VERSION`, so a suite built under contract 1 is not served for a
+contract 2 request - the same statement is a cache miss and gets rebuilt. What was
+missing is the other half. `_load_cache` loaded every folder regardless of the contract
+it was built under, so an old suite stayed in `GET /api/problems`, stayed runnable by
+id, and running it gave the old `meta.json declares no `format`` refusal with nothing on
+screen to explain it.
+
+- `CustomProblem` carries the `contract` it was built under; the record stamps
+  `"contract": CONTRACT_VERSION`. A record with no stamp is a contract 1 record, which
+  is the only version that ever shipped.
+- `_load_cache` moves a suite built under any other contract to
+  `<JUDGE_CUSTOM_DIR>/.stale/<key>`. Not deleted - moving it back is a rename - but not
+  loaded, so it is not in the catalog and cannot be run by id.
+- `limits().usage.set_aside` counts them, so an upgrade is visible instead of silent.
+- A run naming a set-aside id now says why: "built under an older asset contract (1) ...
+  Make the problem again from its statement and samples". Before it was the generic
+  "no longer available", which reads like a typo.
+
+`tests/test_cache_contract.py` pins all of it, including that the key changes when the
+contract does and does not otherwise, and that the same statement is a miss - and so is
+rebuilt - while an old entry sits in the cache.
+
 # meta.json's `format` is required, checked, and can describe a count-then-pairs input
 
 A generated suite whose `meta.json` had no `format` passed the self-check, was cached,

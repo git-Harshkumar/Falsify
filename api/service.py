@@ -289,6 +289,18 @@ class Service:
             return ROOT / "problems" / problem_id
         return self.custom.problem_dir(problem_id)
 
+    def _missing_problem_message(self, problem_id):
+        """Why a problem id is gone, when it was a custom suite built under an older
+        contract: that is a different thing from a typo, and the answer is different."""
+        contract = self.custom.stale_reason(problem_id)
+        if contract:
+            return ("problem %s was built under an older asset contract (%s) and is no "
+                    "longer listed: it cannot bind a pasted solution, which is what the "
+                    "current contract's `format` check is for. Make the problem again from "
+                    "its statement and samples; the new suite declares the input format."
+                    % (problem_id, contract))
+        return "problem %s is no longer available" % problem_id
+
     def probe(self):
         """Ask the host, by trying, whether it can jail a run."""
         try:
@@ -393,7 +405,7 @@ class Service:
         try:
             problem_dir = self.problem_dir(run.problem_id)
             if problem_dir is None:
-                raise ProblemError("problem %s is no longer available" % run.problem_id)
+                raise ProblemError(self._missing_problem_message(run.problem_id))
             problem = Problem(problem_dir, run_dir)
             box = sandbox_mod.make(run_dir, settings.backend)
             run.add({"type": "sandbox", "backend": box.name, "jail": box.jail,
