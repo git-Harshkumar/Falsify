@@ -177,10 +177,12 @@ def run_command(cmd, input_text, timeout_ms, workdir, output_limit=DEFAULT_OUTPU
                 time.sleep(0.005)
     except FileNotFoundError as exc:
         return RunResult("runtime_error",
-                         detail="could not start %r: %s" % (run_cmd[0], exc))
+                         detail="it never started: %r could not be run (%s)"
+                                % (run_cmd[0], exc.strerror or exc))
     except OSError as exc:
         return RunResult("runtime_error",
-                         detail="could not start %r: %s" % (run_cmd[0], exc))
+                         detail="it never started: %r could not be run (%s)"
+                                % (run_cmd[0], exc.strerror or exc))
 
     elapsed = int((time.monotonic() - started) * 1000)
     out = _read_capped(stdout_path, output_limit)

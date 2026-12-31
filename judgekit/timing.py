@@ -205,9 +205,14 @@ def _measure(problem, cmd, target_n, limit_ms, tag, seed=0, wrap=None):
     if run.status == "output_limit":
         return Point(target_n, n, run.elapsed_ms, "output_limit", run.detail)
     if run.status == "runtime_error":
+        # A program that exited non-zero has a code and a last line of stderr. A program
+        # that never started has neither, and saying "exit code None" about it hides the
+        # one fact worth having: why it could not start.
         first = (run.stderr.strip().splitlines() or [""])[-1]
-        return Point(target_n, n, run.elapsed_ms, "runtime_error",
-                     first or "exit code %s" % run.exit_code)
+        note = first or run.detail or ("exit code %s" % run.exit_code
+                                       if run.exit_code is not None
+                                       else "it did not start and reported nothing")
+        return Point(target_n, n, run.elapsed_ms, "runtime_error", note)
     return Point(target_n, n, run.elapsed_ms, "ok")
 
 
