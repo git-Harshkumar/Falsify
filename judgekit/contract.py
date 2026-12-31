@@ -115,8 +115,8 @@ def build_prompt(spec, feedback=None):
         "meta.format is REQUIRED, and this is why: the solution a person pastes is the shape "
         "LeetCode gives them - a class with one method and no main - so the harness writes "
         "a wrapper that reads stdin and calls that method. The wrapper can only fill the "
-        "parameters if meta.format says where each value sits in the input. Declare exactly "
-        "one of these layouts:",
+        "parameters if meta.format says where each value sits in the input. Declare one of "
+        "these layouts:",
         "",
         '  a count, then that many values             {"count_token": 0, "list_start": 1}',
         '  a count, scalars, then the values          {"count_token": 0, '
@@ -128,11 +128,26 @@ def build_prompt(spec, feedback=None):
         '  a count, then fixed-width rows to the end  {"matrix": {"rest": true, '
         '"cols": 2, "start": 1}}',
         '  no count and no list, just the parameters  {"scalar_tokens": [0, 1]}',
+        '  a matrix AND a list, one of each           {"scalar_tokens": [0], '
+        '"matrix": {"rows_token": 1, "cols": 2, "start": 2}, '
+        '"list": {"count_token": 8, "start": 9}}',
         "",
-        "The last one is the shape for a method that takes plain values - two strings, one "
+        "The layout with only `scalar_tokens` is the shape for a method that takes plain "
+        "values - two strings, one "
         "string and one integer, a single number - with no array anywhere. Each position in "
         "`scalar_tokens` is one parameter, in the order the method declares them, and a "
         "string parameter is read as the token itself, not as a number.",
+        "",
+        "`matrix` and `list` together are for a method that takes two containers - a nested "
+        "vector and a "
+        "flat vector, say `int maxProfit(int n, vector<vector<int>>& edges, "
+        "vector<int>& profit)`. `format.matrix` describes the first container and "
+        "`format.list` describes the second, each with its own count token and its own first "
+        "value; the parameters are filled in the order the method declares them. For "
+        "`n, then m edges, then the profit of each of the n nodes` the input "
+        "`4 3 1 2 2 3 3 4 4 10 20 30 40` reads as token 0 = n, token 1 = m, m rows of 2 from "
+        "token 2, token 8 = the profit count, and that many values from token 9. There are "
+        "two containers at most: two lists, or three containers, still need a main().",
         "",
         "Omit a key the shape does not have. Writing -1 for `count_token`, `rows_token` or "
         "`cols_token` is read as \"this does not apply\" and accepted, but leaving the key "

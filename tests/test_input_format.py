@@ -439,6 +439,16 @@ class ShapeWithoutACountTest(unittest.TestCase):
         self.assertNotIn("rows_token", fmt["matrix"])
         self.assertTrue(fmt["matrix"]["rest"])
 
+    def test_the_prompt_offers_the_two_container_layout(self):
+        from judgekit.contract import build_prompt
+        from judgekit.spec import load as load_spec
+        spec = load_spec(ROOT / "specs" / "star_graph")
+        text = build_prompt(spec)
+        self.assertIn('"list": {"count_token": 8, "start": 9}', text)
+        self.assertIn("a matrix AND a list", text)
+        self.assertIn("int maxProfit(int n, vector<vector<int>>& edges", text)
+        self.assertNotIn("Declare exactly one of these layouts", text)
+
     def test_the_prompt_offers_the_shape_with_no_count(self):
         from judgekit.contract import build_prompt
         from judgekit.spec import load as load_spec
