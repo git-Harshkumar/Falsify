@@ -65,7 +65,8 @@ def _word_kind(problem):
             except ValueError:
                 samples = []
     for sample in samples or []:
-        for token in str(sample.get("input", "")).split():
+        text = sample if isinstance(sample, str) else sample.get("input", "")
+        for token in str(text).split():
             if not token.lstrip("-").isdigit():
                 return "word"
     return "int"
@@ -205,3 +206,115 @@ def _build_once(problem, shape, seed, n_cap, row_guess):
     if not valid:
         raise CannotBuild("the validator refused the structural input: %s" % why)
     return text, "n=%d" % size
+
+
+# ---------------------------------------------------------------- declared bounds
+def _fill(problem, fmt, size, key, kind):
+    """An input with one declared dimension at `size` and the rest at their minimum."""
+    limits = problem.limits or {}
+    lo = {}
+    for name, entry in limits.items():
+        try:
+            lo[name] = int(entry.get("min", 1))
+        except (TypeError, ValueError):
+            lo[name] = 1
+    tokens = {}
+
+    def put(index, value):
+        if index in tokens and tokens[index] != str(value):
+            raise CannotBuild("token %d is claimed twice" % index)
+        tokens[index] = str(value)
+
+    values = _values("max_n", size, lo.get("a_i", 1),
+                     int((limits.get("a_i") or {}).get("max", 9)), kind)
+
+    count = size if key in ("t", "n") else lo.get("n", 1)
+    if "count_token" in fmt:
+        put(fmt["count_token"], count)
+    if "list_start" in fmt:
+        if len(values) < count:
+            values = (values * ((count // max(1, len(values))) + 1))[:count]
+        for offset in range(count):
+            put(fmt["list_start"] + offset, values[offset])
+    matrix = fmt.get("matrix")
+    if matrix:
+        cols = size if key == "m" else (matrix.get("cols") or lo.get("m", 2))
+        rows = size if key == "n" else lo.get("n", 1)
+        if matrix.get("cols_token") is not None:
+            put(matrix["cols_token"], cols)
+        if matrix.get("rows_token") is not None:
+            put(matrix["rows_token"], rows)
+        if rows * cols > 400000:
+            raise CannotBuild("the matrix would need %d tokens" % (rows * cols))
+        cells = _values("max_n", rows * cols, lo.get("a_i", 1),
+                        int((limits.get("a_i") or {}).get("max", 9)), kind)
+        for offset, value in enumerate(cells):
+            put(matrix["start"] + offset, value)
+    second = fmt.get("list")
+    if second:
+        put(second["count_token"], count)
+        for offset in range(count):
+            put(second["start"] + offset, values[offset])
+    for index in fmt.get("scalar_tokens", ()):
+        put(index, size if key == "n" else lo.get("n", 1))
+    if not tokens:
+        raise CannotBuild("the layout fills no token")
+    total = max(tokens) + 1
+    if any(index not in tokens for index in range(total)):
+        raise CannotBuild("the layout leaves a token unclaimed")
+    return " ".join(tokens[index] for index in range(total)) + "\n"
+
+
+def bounds_inputs(problem, limit=None):
+    """[(label, text)] - one input per declared dimension, at its maximum and just under.
+
+    The generator samples sizes it chose; the statement declares a maximum. A solution
+    that is wrong only above the sizes the generator happened to try passes a suite that
+    never went there, and that is a false pass however many tests ran.
+    """
+    try:
+        fmt = inputformat.validate(problem.format or {})
+    except inputformat.FormatError:
+        return []
+    kind = _word_kind(problem)
+    out = []
+    for key in ("t", "n", "m"):
+        entry = (problem.limits or {}).get(key) or {}
+        try:
+            high = int(entry.get("max"))
+        except (TypeError, ValueError):
+            continue
+        if high <= 1:
+            continue
+        for size in (high, high - 1):
+            if size < 1:
+                continue
+            try:
+                text = _fill(problem, fmt, size, key, kind)
+            except CannotBuild as exc:
+                out.append(("bounds %s=%d" % (key, size), None, str(exc)))
+                continue
+            valid, why = problem.validate(text)
+            if not valid:
+                out.append(("bounds %s=%d" % (key, size), None,
+                            "the validator refused it: %s" % why))
+                continue
+            out.append(("bounds %s=%d" % (key, size), text, ""))
+            break
+    # one just past the size the brute force is capped at: a solution tuned to the cap
+    # is wrong the moment the input steps over it, and the brute can still answer there
+    try:
+        probe = int(problem.n_cap()) + 1
+    except Exception:                                  # noqa: BLE001 - no cap, no probe
+        probe = 0
+    if probe > 1 and probe <= int((problem.limits or {}).get("n", {}).get("max", 0) or 0):
+        try:
+            text = _fill(problem, fmt, probe, "n", kind)
+        except CannotBuild as exc:
+            out.append(("bounds n=%d (past the oracle cap)" % probe, None, str(exc)))
+        else:
+            valid, why = problem.validate(text)
+            out.append(("bounds n=%d (past the oracle cap)" % probe,
+                        text if valid else None,
+                        "" if valid else "the validator refused it: %s" % why))
+    return out[:limit] if limit else out

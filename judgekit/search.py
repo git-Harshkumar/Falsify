@@ -139,6 +139,8 @@ class SearchResult:
     errors: list = field(default_factory=list)
     adversarial_tried: int = 0
     adversarial_skipped: list = field(default_factory=list)
+    bounds_tried: int = 0
+    bounds_skipped: list = field(default_factory=list)
 
     @property
     def passed(self):
@@ -225,7 +227,7 @@ def run_search(problem, solution_cmd, plan, time_limit_ms, max_tests, gen_overri
     for shape in plan:
         for seed in shape.seeds:
             if len(result.attempts) >= max_tests:
-                return result
+                break
             text, label = problem.generate(shape.name, seed, gen_override=gen_override)
             attempt = Attempt(shape.name, seed, label or problem.size_label(text), "pass",
                               input_text=text)
@@ -274,4 +276,34 @@ def run_search(problem, solution_cmd, plan, time_limit_ms, max_tests, gen_overri
             if attempt.status == "fail":
                 result.failure = attempt
                 return result
+        else:
+            continue
+        break                     # the plan's budget ran out
+
+    # The generator samples sizes it chose. The statement declares a maximum, and a
+    # solution that is wrong only above the sizes it happened to try passes a suite that
+    # never went there. These are built from the declared bounds, not from gen.py.
+    from . import shapes as shapes_module
+    for index, (label, text, why) in enumerate(shapes_module.bounds_inputs(problem)):
+        if text is None:
+            result.bounds_skipped.append((label, why))
+            continue
+        # the plan's budget is the plan's; a declared-bound input is never dropped for it
+        result.bounds_tried += 1
+        attempt = Attempt("bounds", index, problem.size_label(text), "pass", input_text=text)
+        outcome = judge_one(problem, solution_cmd, text, time_limit_ms,
+                            "bounds-%d" % index, wrap=wrap)
+        attempt.status = outcome["status"]
+        attempt.kind = outcome.get("kind", "")
+        attempt.note = outcome.get("reason", "")
+        attempt.expected = outcome.get("expected", "")
+        attempt.got = outcome.get("got", "")
+        result.attempts.append(attempt)
+        if on_attempt:
+            on_attempt(attempt)
+        if attempt.status == "fail":
+            result.failure = attempt
+            return result
+        if attempt.status == "error":
+            result.errors.append(attempt.note)
     return result

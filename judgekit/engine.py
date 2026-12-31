@@ -188,6 +188,9 @@ def run_check(problem, solution, options=None, wrap=None, on_event=None):
         "rejected": [{"shape": s, "seed": sd, "reason": r} for s, sd, r in search.rejected],
         "errors": list(search.errors),
         "max_tests": options.max_tests,
+        "bounds": {"tried": search.bounds_tried,
+                   "skipped": [{"input": name, "why": why}
+                               for name, why in search.bounds_skipped[:6]]},
         "adversarial": {"tried": search.adversarial_tried,
                         "skipped": [{"transform": name, "why": why}
                                     for name, why in search.adversarial_skipped[:6]]},
