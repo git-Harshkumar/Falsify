@@ -9,7 +9,11 @@ nothing else is, and a stub folder without a recorded hint says so by name.
     python -m unittest discover -s tests -v
 """
 
+import os
+import shutil
 import sys
+import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -19,6 +23,14 @@ if str(ROOT) not in sys.path:
 
 from judgekit import advice                      # noqa: E402
 from judgekit.providers import ProviderError, StubProvider   # noqa: E402
+from api.service import Service, Settings                    # noqa: E402
+
+STATEMENT = (ROOT / "specs" / "kth_distinct" / "statement.md").read_text(
+    encoding="utf-8")
+SAMPLES = [
+    {"input": "6 2\nd b c b c a\n", "output": "a"},
+    {"input": "3 1\naaa aa a\n", "output": "aaa"},
+]
 
 FAILURE = advice.Failure(
     problem="Find Center of Star Graph",
@@ -83,6 +95,85 @@ class StubRoleTest(unittest.TestCase):
         with self.assertRaises(ProviderError) as caught:
             provider.complete_text("p", 1, role="hint")
         self.assertIn("hint.txt", str(caught.exception))
+
+
+class CustomProblemAdviceTest(unittest.TestCase):
+    """A run against a problem generated from a pasted statement gets the same two answers.
+
+    Nothing in the hint or the fix may key off the bundled problem list: the suite a fix
+    is verified against has to be the custom problem's own generator, validator and brute
+    force, because that is the suite the run used.
+    """
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="advice-custom-"))
+        self.addCleanup(shutil.rmtree, str(self.tmp), True)
+        self.stub = self.tmp / "stub"
+        shutil.copytree(str(ROOT / "stubs" / "custom_kth"), str(self.stub))
+        (self.stub / "hint.txt").write_text(
+            "Your solution assumes the k-th element of arr is the k-th distinct string. "
+            "Distinctness is about the whole array, and k counts only the strings that "
+            "appear once, in order of first appearance.\n", encoding="utf-8")
+        fixed = (ROOT / "solutions" / "kth_distinct_fixed_class_only.cpp").read_text(
+            encoding="utf-8")
+        (self.stub / "fix.cpp").write_text("```cpp\n" + fixed.rstrip() + "\n```\n",
+                                           encoding="utf-8")
+        for name in ("JUDGE_PROVIDER", "JUDGE_STUB_DIR", "GEMINI_API_KEY"):
+            self.addCleanup(os.environ.pop, name, None)
+        os.environ["JUDGE_PROVIDER"] = "stub"
+        os.environ["JUDGE_STUB_DIR"] = str(self.stub)
+        os.environ.pop("GEMINI_API_KEY", None)
+        settings = Settings()
+        settings.custom_dir = self.tmp / "custom"
+        settings.runs_dir = self.tmp / "runs"
+        settings.max_tests = 12
+        settings.run_budget_s = 90
+        self.service = Service(settings)
+        self.wrong = (ROOT / "solutions" / "kth_distinct_class_only.cpp").read_text(
+            encoding="utf-8")
+
+    def _custom_problem(self):
+        job = self.service.custom.create(STATEMENT, SAMPLES, client="test")
+        deadline = time.time() + 180
+        while job.status not in ("ready", "refused", "error"):
+            if time.time() > deadline:
+                self.fail("generation did not finish: %s" % job.status)
+            time.sleep(0.05)
+        self.assertEqual(job.status, "ready", getattr(job, "error", ""))
+        return job.problem.id
+
+    def _run(self, problem_id):
+        run = self.service.create(problem_id, self.wrong, "cpp", {"timing": False},
+                                  client="test")
+        deadline = time.time() + 180
+        while run.status not in ("done", "error"):
+            if time.time() > deadline:
+                self.fail("the run did not finish: %s" % run.status)
+            time.sleep(0.05)
+        self.assertEqual(run.status, "done", run.error)
+        return run
+
+    def test_a_custom_problem_answers_a_hint_and_a_verified_fix(self):
+        problem_id = self._custom_problem()
+        run = self._run(problem_id)
+        self.assertEqual(run.result["detail"]["verdict"], "fail", "the run must convict it")
+        hint = self.service.hint(run.id)
+        self.assertTrue(hint["text"].strip())
+        fix = self.service.fix(run.id)
+        self.assertEqual(fix["status"], "verified", fix)
+        self.assertIn("kthDistinct", fix["code"])
+        self.assertGreater(fix["tests_run"], 0)
+
+    def test_a_fix_that_is_still_wrong_is_refused_with_the_input(self):
+        problem_id = self._custom_problem()
+        run = self._run(problem_id)
+        (self.stub / "fix.cpp").write_text(
+            "```cpp\n" + self.wrong.rstrip() + "\n```\n", encoding="utf-8")
+        fix = self.service.fix(run.id)
+        self.assertEqual(fix["status"], "refused", fix)
+        self.assertNotIn("code", fix, "unverified code must never be shown")
+        self.assertIn("it is still wrong on this input", fix["reason"])
+        self.assertIn("expected:", fix["reason"])
 
 
 if __name__ == "__main__":
