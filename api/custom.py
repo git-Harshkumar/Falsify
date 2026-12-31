@@ -5,7 +5,7 @@
         -> a spec folder   judgekit/spec.py's layout, written to a temp directory
         -> build_assets    judgekit/assets.py: the model writes gen.py, validator.py,
                            brute.py and meta.json, then judgekit/selfcheck.py runs its
-                           six rules against the official samples
+                           seven rules against the official samples
         -> a cache entry   <JUDGE_CUSTOM_DIR>/<hash>/, outside the repo and outside git
         -> a problem id    custom_<12 hex>, runnable exactly like a bundled problem
 

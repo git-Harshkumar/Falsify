@@ -2,20 +2,25 @@
 
 A model-written gen.py / validator.py / brute.py is not used to judge anything
 until it has answered the official samples correctly and shown that its own
-generator stays inside its own validator. Six rules, in this order:
+generator stays inside its own validator. Seven rules, in this order:
 
   1. every generated file compiles
   2. meta.json loads and declares a usable size bound
-  3. the validator accepts every official sample input
-  4. the brute force reproduces every official sample answer
-  5. for every shape the search plan will ask for, the generator produces an
+  3. meta.json's `format` consumes every official sample exactly (judgekit/inputformat.py)
+  4. the validator accepts every official sample input
+  5. the brute force reproduces every official sample answer
+  6. for every shape the search plan will ask for, the generator produces an
      input the validator accepts and the brute force answers
-  6. if the model also wrote explain.py, it runs on one sample without crashing
+  7. if the model also wrote explain.py, it runs on one sample without crashing
 
-Rule 3 and 4 are the ones that matter. A brute force that disagrees with the
-official samples is a wrong oracle, and a wrong oracle accuses correct solutions.
-Rule 5 is what stops a generator from emitting `n=0` or a short array and having
-the validator throw it away silently for every single test.
+Rule 3 is the one that stops a suite from being accepted and cached while it cannot
+call the class a person actually pastes: `format` is what the generated wrapper reads
+to fill the method's parameters, and a format that does not add up against the samples
+dies at the first pasted solution instead of here. Rule 4 and 5 are the ones that
+matter for correctness. A brute force that disagrees with the official samples is a
+wrong oracle, and a wrong oracle accuses correct solutions. Rule 6 is what stops a
+generator from emitting `n=0` or a short array and having the validator throw it away
+silently for every single test.
 """
 
 from __future__ import annotations
@@ -23,6 +28,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import inputformat
 from .problem import Problem, ProblemError
 from .search import build_plan, check_answer
 
@@ -84,6 +90,46 @@ def _truncate(text, limit=300):
     return text[:limit] + ("..." if len(text) > limit else "")
 
 
+def _format_check(problem, spec):
+    """Rule 3: does the declared layout read every official sample, once, to the end?"""
+    fmt = getattr(problem, "format", None) or {}
+    if not fmt:
+        return False, (
+            "meta.json declares no `format`, so nothing says how the tokens of an input map "
+            "onto the method's parameters: a class-shaped solution could not be wrapped at "
+            "all. Sample 1 is %s. Declare one of: %s"
+            % (inputformat.shape_text(spec.samples[0]["input"]),
+               " / ".join(inputformat.EXAMPLES)))
+    if getattr(problem, "multi_test", False):
+        # One input file holds several cases, so no single method call maps onto it (the
+        # wrapper refuses it by name). The format is still required, and all the harness
+        # reads from it here is which token labels the run.
+        if "count_token" not in fmt:
+            return False, ("this problem's input holds several test cases in one file "
+                           "(multi_test), so a method cannot be bound to it; `format` still "
+                           "has to say which token is the test-case count. Add `count_token`.")
+        for index, sample in enumerate(spec.samples, 1):
+            tokens = sample["input"].split()
+            position = fmt["count_token"]
+            try:
+                int(tokens[position])
+            except (IndexError, ValueError):
+                return False, ("sample %d (%s) has no integer at token %d, where the format "
+                               "puts the test-case count" % (index, sample["where"], position))
+        return True, "token %d = the test-case count" % fmt["count_token"]
+    for index, sample in enumerate(spec.samples, 1):
+        try:
+            ok, why = inputformat.consumes(fmt, sample["input"])
+        except inputformat.FormatError as exc:
+            return False, "meta.json's format cannot be used: %s" % exc
+        if not ok:
+            return False, ("sample %d (%s) is %s: %s. The declared format reads %s."
+                           % (index, sample["where"],
+                              inputformat.shape_text(sample["input"]), why,
+                              inputformat.describe(fmt)))
+    return True, inputformat.describe(fmt)
+
+
 def run_checks(problem_dir, spec, workdir, on_check=None):
     """Run every rule against a directory of generated assets. Never raises.
 
@@ -121,6 +167,8 @@ def run_checks(problem_dir, spec, workdir, on_check=None):
         add(Check("problem folder loads", False, str(exc)))
         return report
     add(Check("meta.json loads", True, problem.limits_text()))
+    ok, detail = _format_check(problem, spec)
+    add(Check("meta.json's format binds every official sample", ok, detail))
 
     for index, sample in enumerate(spec.samples, 1):
         valid, why = problem.validate(sample["input"])

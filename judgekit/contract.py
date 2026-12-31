@@ -9,6 +9,10 @@ model's code is allowed to run against a candidate solution:
   * it must carry meta, gen_py, validator_py and brute_py
   * each program must compile (compile(), never exec())
   * meta.limits must be a real constraint block with n in it
+  * meta.format must be a layout that can fill a method's parameters (see
+    judgekit/inputformat.py). It is required: a suite without one can judge a program
+    that reads stdin, but not the class-shaped paste this tool exists for, and that
+    used to be discovered only when someone pasted a solution.
 
 Anything else is an AssetError with a message that names the field and what was
 wrong with it. A malformed reply is never half-used.
@@ -18,9 +22,10 @@ from __future__ import annotations
 
 import json
 
+from . import inputformat
 from .search import SHAPES
 
-CONTRACT_VERSION = "1"
+CONTRACT_VERSION = "2"
 
 REQUIRED_CODE = ("gen_py", "validator_py", "brute_py")
 OPTIONAL_CODE = ("shrink_py", "explain_py")
@@ -95,7 +100,8 @@ def build_prompt(spec, feedback=None):
         '  "name"          "Human readable title"',
         '  "limits"        {"n": {"min": 1, "max": 200000}, "a_i": {"min": -1000000000,',
         '                   "max": 1000000000}, "k": {...}, "t": {...}}',
-        '  "format"        {"count_token": 0, "list_start": 1, "scalar_tokens": [1]}',
+        '  "format"        REQUIRED. How the tokens of an input map onto the method\'s '
+        "parameters (layouts below)",
         '  "oracle_max_n"  400    largest n your brute force can still finish',
         '  "answer"        {"check": "tokens"} or {"check": "float", "epsilon": 1e-6}',
         '  "multi_test"    false  true when one input file holds several test cases',
@@ -104,10 +110,34 @@ def build_prompt(spec, feedback=None):
         "",
         "Every limit entry needs an integer min and max with min <= max. Use the keys the "
         "statement actually has: n for the array size, t for the number of test cases, "
-        "a_i for the value range, and a key per extra scalar (k, m, ...). format "
-        "describes a count-then-values input: count_token is the position of the count, "
-        "list_start the position of the first value, scalar_tokens the positions of "
-        "scalars that sit between them.",
+        "a_i for the value range, and a key per extra scalar (k, m, ...).",
+        "",
+        "meta.format is REQUIRED, and this is why: the solution a person pastes is the shape "
+        "LeetCode gives them - a class with one method and no main - so the harness writes "
+        "a wrapper that reads stdin and calls that method. The wrapper can only fill the "
+        "parameters if meta.format says where each value sits in the input. Declare exactly "
+        "one of these layouts:",
+        "",
+        '  a count, then that many values             {"count_token": 0, "list_start": 1}',
+        '  a count, scalars, then the values          {"count_token": 0, '
+        '"scalar_tokens": [1], "list_start": 2}',
+        '  the row count and column count, then cells {"matrix": {"rows_token": 0, '
+        '"cols_token": 1, "start": 2}}',
+        '  a row count, then rows of a fixed width    {"matrix": {"rows_token": 0, '
+        '"cols": 2, "start": 1}}',
+        '  a count, then fixed-width rows to the end  {"matrix": {"rest": true, '
+        '"cols": 2, "start": 1}}',
+        "",
+        "Use `cols` when the input never states how wide a row is (a list of pairs, an edge "
+        "list, a grid with a fixed number of columns). Use `rest: true` when the first "
+        "token counts something other than the rows themselves - n nodes followed by n-1 "
+        "edges, for instance - so the rows run to the end of the input.",
+        "",
+        "The format has to consume every token of every official sample, once, and end on "
+        "the last one: no trailing tokens, and no token before the values left unexplained. "
+        "The self-check runs that arithmetic on the samples below before the suite is used, "
+        "and tells you the token count and line structure it found when it does not add up. "
+        "A suite whose format does not bind is refused rather than kept.",
         "",
         "gen.py:",
         "  python gen.py --shape SHAPE --seed N --n-cap C   prints ONE input on stdout",
@@ -307,18 +337,15 @@ def _check_meta(meta):
 
     out["multi_test"] = bool(meta.get("multi_test", False))
 
-    fmt = meta.get("format")
-    if fmt is not None:
-        if not isinstance(fmt, dict):
-            raise AssetError("meta.format must be an object")
-        clean_fmt = {}
-        for key in ("count_token", "list_start"):
-            if key in fmt:
-                clean_fmt[key] = _as_int(fmt[key], "meta.format.%s" % key)
-        if "scalar_tokens" in fmt:
-            if not isinstance(fmt["scalar_tokens"], list):
-                raise AssetError("meta.format.scalar_tokens must be a list")
-            clean_fmt["scalar_tokens"] = [_as_int(v, "meta.format.scalar_tokens[]")
-                                          for v in fmt["scalar_tokens"]]
-        out["format"] = clean_fmt
+    if meta.get("format") is None:
+        raise AssetError(
+            "meta.format is missing. Nothing says how the tokens of an input map onto the "
+            "method's parameters, so a pasted `class Solution` could not be wrapped and the "
+            "suite would only ever judge a program with a main(). Declare one of: %s. "
+            "Use `cols` when the input never states the width of a row, and `rest: true` "
+            "when the rows run to the end of the input." % " / ".join(inputformat.EXAMPLES))
+    try:
+        out["format"] = inputformat.validate(meta["format"])
+    except inputformat.FormatError as exc:
+        raise AssetError("meta.format cannot be used: %s" % exc)
     return out

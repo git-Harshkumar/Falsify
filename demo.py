@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """One demo: the whole tool, end to end, and then the four regression suites.
 
-    python demo.py              the story, then every suite (48 scenarios)
+    python demo.py              the story, then every suite (51 scenarios)
     python demo.py --suite story   only the story (5 acts)
     python demo.py --suite 1       only the correctness suite (7)
-    python demo.py --suite 2       only the generated-assets suite (14)
+    python demo.py --suite 2       only the generated-assets suite (15)
     python demo.py --suite 3       only the timing suite (11)
-    python demo.py --suite 4       only the submission-shape suite (11)
+    python demo.py --suite 4       only the submission-shape suite (13)
 
 Every scenario runs the real CLI in a subprocess and checks the exit code and the
 words it printed, so this is an acceptance test and not a transcript. The only
@@ -45,7 +45,7 @@ STORY = [
                  "--stub", "stubs/pair_sum"],
         "exit": 0,
         "expect": ["attempt 1/3", "sample 1 answered by brute.py",
-                   "self-check: 22/22 passed", "accepted on attempt 1",
+                   "self-check: 23/23 passed", "accepted on attempt 1",
                    "model notes:", "assets written to"],
     },
     {
@@ -74,7 +74,7 @@ STORY = [
         "args": ["assets", "specs/pair_sum", "--out", _p("story", "refused"),
                  "--stub", "stubs/broken_brute"],
         "exit": 3,
-        "expect": ["REFUSED: no usable test suite", "attempt 3: 1 of 20 checks failed",
+        "expect": ["REFUSED: no usable test suite", "attempt 3: 1 of 21 checks failed",
                    "Nothing was written to a problem folder", "kept     :"],
         "absent": _p("story", "refused"),
     },
@@ -137,7 +137,7 @@ SUITE_2 = [
         "args": ["assets", "specs/pair_sum", "--out", _p("m2", "pair_sum"),
                  "--stub", "stubs/pair_sum"],
         "exit": 0,
-        "expect": ["self-check: 22/22 passed", "accepted on attempt 1",
+        "expect": ["self-check: 23/23 passed", "accepted on attempt 1",
                    "model notes:", "assets written to"],
     },
     {
@@ -194,9 +194,36 @@ SUITE_2 = [
         "args": ["assets", "specs/pair_sum", "--out", _p("m2", "refused"),
                  "--stub", "stubs/broken_brute"],
         "exit": 3,
-        "expect": ["REFUSED: no usable test suite", "attempt 3: 1 of 20 checks failed",
+        "expect": ["REFUSED: no usable test suite", "attempt 3: 1 of 21 checks failed",
                    "Nothing was written to a problem folder", "kept     :"],
         "absent": _p("m2", "refused"),
+    },
+    {
+        "title": "7b. a count then pairs of nodes: the suite is accepted, and says what binds it",
+        "args": ["assets", "specs/star_graph", "--out", _p("m2", "star_graph"),
+                 "--stub", "stubs/star_graph"],
+        "exit": 0,
+        "expect": ["meta.json's format binds every official sample: token 0 = the count, "
+                   "rows of 2 from token 1 to the end",
+                   "self-check: 18/18 passed", "accepted on attempt 1"],
+    },
+    {
+        "title": "7c. a reply with no format at all is refused by name, before its code runs",
+        "args": ["assets", "specs/star_graph", "--out", _p("m2", "no_format"),
+                 "--stub", "stubs/star_graph_noformat", "--attempts", "1"],
+        "exit": 3,
+        "expect": ["meta.format is missing", "Nothing was written to a problem folder"],
+        "absent": _p("m2", "no_format"),
+    },
+    {
+        "title": "7d. a format that leaves tokens over is refused, with the arithmetic",
+        "args": ["assets", "specs/star_graph", "--out", _p("m2", "bad_format"),
+                 "--stub", "stubs/star_graph_badformat"],
+        "exit": 3,
+        "expect": ["FAILED meta.json's format binds every official sample",
+                   "2 token(s) after the last one the format uses",
+                   "1 of 18 checks failed"],
+        "absent": _p("m2", "bad_format"),
     },
     {
         "title": "8. a reply that is prose, not JSON, is rejected without a traceback",
@@ -431,6 +458,24 @@ SUITE_4 = [
                  "--no-timing"],
         "exit": 0,
         "expect": ["generated a wrapper around Solution.rowSums",
+                   "VERDICT: NO COUNTEREXAMPLE FOUND"],
+    },
+    {
+        "title": "12. a count then pairs of nodes: the wrapper fills vector<vector<int>> and "
+                 "convicts the wrong centre",
+        "args": ["check", "problems/star_graph",
+                 "--solution", "solutions/star_graph_class_only_wrong.cpp", "--no-timing"],
+        "exit": 1,
+        "expect": ["generated a wrapper around Solution::findCenter",
+                   "rows of 2 value(s) from token 1 to the end",
+                   "VERDICT: WRONG ANSWER", "expected: 1", "got     : 3"],
+    },
+    {
+        "title": "13. and clears the right one",
+        "args": ["check", "problems/star_graph",
+                 "--solution", "solutions/star_graph_class_only_correct.cpp", "--no-timing"],
+        "exit": 0,
+        "expect": ["generated a wrapper around Solution::findCenter",
                    "VERDICT: NO COUNTEREXAMPLE FOUND"],
     },
 ]

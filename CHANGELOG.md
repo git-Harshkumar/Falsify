@@ -1,3 +1,72 @@
+# meta.json's `format` is required, checked, and can describe a count-then-pairs input
+
+A generated suite whose `meta.json` had no `format` passed the self-check, was cached,
+and then the run died at the first pasted solution:
+
+    meta.json declares no `format`, so nothing says how the tokens of an input map onto
+    the method's parameters. Add `format` (count_token, list_start, scalar_tokens) to
+    meta.json, or give the solution a main().
+
+The suite could judge a program that reads stdin and could never judge the class-shaped
+paste this tool exists for, and nothing noticed until the end. Three things were wrong,
+and all three are fixed.
+
+## The contract now asks for it, and requires it
+
+The prompt listed `format` as one of a dozen example keys and never said it was
+required; the reply schema only cleaned it when it was there. A reply without one is
+now rejected by name before any of its code runs (`meta.format is missing`), and the
+prompt has its own block: the five layouts, when to use `cols` (the input never states
+a row's width) and `rest: true` (the rows run to the end), and the sentence that the
+format has to consume every token of every sample exactly. `CONTRACT_VERSION` is now
+`2`, so suites cached under the old contract are rebuilt instead of reused.
+
+## The self-check has a rule for it
+
+Rule 3, `meta.json's format binds every official sample`, runs the same token
+arithmetic the wrapper does - every token read once, the last one read last - against
+the samples, and feeds the failure back for a retry:
+
+    FAILED meta.json's format binds every official sample: sample 1 (samples.json #1)
+    is 7 token(s) in 4 line(s) (1, 2, 2, 2): 2 token(s) after the last one the format
+    uses (token 4): 4 2. The declared format reads token 0 = the count, the values
+    from token 1.
+
+A `multi_test` problem is the exception: no method call maps onto several cases in one
+file, so all the harness reads there is `count_token`.
+
+## The layout vocabulary can express the input
+
+`format.matrix` required a `cols_token`, so a `vector<vector<int>>` could only be
+filled from an input that states its own column count. `n`, then `n-1` lines of two
+nodes - LeetCode's edge list, and any grid of a fixed width - has no such token, and
+could not be described at all. Two additions:
+
+    {"matrix": {"rows_token": 0, "cols": 2, "start": 1}}      a row count, then fixed-width rows
+    {"matrix": {"rest": true, "cols": 2, "start": 1}}         a count, then fixed-width rows to the end
+
+## And when a problem declares none, it is derived, not guessed
+
+`judgekit/inputformat.py` is now the one place that knows the schema, the arithmetic
+and the derivation; the contract, the self-check and the wrapper all read it.
+`InputShape` asks it for a layout when a problem's `meta.json` has no `format` at all:
+the layouts the samples' own lines and counts support, filtered to the ones that
+consume every sample exactly, deduplicated by what they actually read, and returned
+only when exactly one is left. Otherwise the wrapper refuses with the message above
+plus what the samples did not settle. A declared format that disagrees with the
+signature is still refused by name rather than overridden.
+
+## New fixtures, and the demo proves all of it
+
+`problems/star_graph` (n, then n-1 edges of two nodes), `specs/star_graph`, two
+class-only C++ solutions, and three recorded replies in `stubs/`: one with the right
+`format`, one with none, one whose format leaves two tokens over. `demo.py` grew five
+scenarios (53 now): the suite accepted with its layout printed, both refusals with
+their real output, and the wrapper convicting a wrong centre and clearing the right
+one. `tests/test_input_format.py` adds 39 tests: the schema, the arithmetic, the
+derivation, the contract, the self-check rule, and the generated wrapper compiled and
+run in both languages.
+
 # Fix: API environment loading and Gemini model default
 
 The API now loads `.env` before constructing settings, matching the CLI while

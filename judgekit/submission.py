@@ -35,6 +35,8 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import inputformat
+
 
 class SubmissionRefused(Exception):
     """The file is a submission shape this build cannot call. Printed as `error:`."""
@@ -69,14 +71,21 @@ class Plan:
 
 
 # ------------------------------------------------------------- the input shape
+NO_FORMAT = ("meta.json declares no `format`, so nothing says how the tokens of an input "
+             "map onto the method's parameters. Add `format` (count_token, list_start, "
+             "scalar_tokens, or a matrix) to meta.json, or give the solution a main().")
+
+
 @dataclass(frozen=True)
 class InputShape:
-    """meta.json's `format`: where the count, the list and the scalars sit."""
+    """meta.json's `format`: where the counts, the container and the scalars sit."""
 
     count_token: object = None
     list_start: object = None
     scalar_tokens: tuple = ()
-    matrix: object = None          # (rows_token, cols_token, start) or None
+    matrix: object = None          # (rows_token, cols_token, cols, start) or None
+    rest: bool = False             # the matrix rows run to the end of the input
+    derived: str = ""              # where the layout came from, when not meta.json
 
     @classmethod
     def from_problem(cls, problem):
@@ -89,39 +98,26 @@ class InputShape:
                 "this problem's input holds several test cases in one file (multi_test), and "
                 "one call to a method does not map onto that. Add a main() that loops over the "
                 "cases, or submit a .py script that reads the whole input.")
-        fmt = problem.format or {}
+        fmt = getattr(problem, "format", None) or {}
         if not fmt:
-            raise SubmissionRefused(
-                "meta.json declares no `format`, so nothing says how the tokens of an input map "
-                "onto the method's parameters. Add `format` (count_token, list_start, "
-                "scalar_tokens) to meta.json, or give the solution a main().")
+            raise SubmissionRefused(NO_FORMAT)
+        try:
+            fmt = inputformat.validate(fmt)
+        except inputformat.FormatError as exc:
+            raise SubmissionRefused("meta.json's `format` cannot be used: %s" % exc)
+        return cls.from_format(fmt)
 
-        count_token = fmt.get("count_token")
-        list_start = fmt.get("list_start")
-        scalar_tokens = tuple(fmt.get("scalar_tokens") or ())
+    @classmethod
+    def from_format(cls, fmt, derived=""):
+        """Build the shape from a layout judgekit/inputformat.py has already validated."""
         matrix = fmt.get("matrix")
+        rest = bool(matrix and matrix.get("rest"))
         if matrix is not None:
-            try:
-                matrix = (int(matrix["rows_token"]), int(matrix["cols_token"]),
-                          int(matrix.get("start", 0)))
-            except (KeyError, TypeError, ValueError):
-                raise SubmissionRefused(
-                    "meta.json's `format.matrix` needs integer rows_token, cols_token and "
-                    "start: %r" % (matrix,))
-        for name, value in (("count_token", count_token), ("list_start", list_start)):
-            if value is not None and not isinstance(value, int):
-                raise SubmissionRefused("meta.json's format.%s must be an integer, not %r"
-                                        % (name, value))
-        for value in scalar_tokens:
-            if not isinstance(value, int):
-                raise SubmissionRefused("meta.json's format.scalar_tokens must be integers, "
-                                        "not %r" % (value,))
-        if count_token is None and list_start is None and not scalar_tokens and matrix is None:
-            raise SubmissionRefused(
-                "meta.json's `format` is empty, so nothing says where the tokens go. Declare "
-                "count_token / list_start / scalar_tokens, or give the solution a main().")
-        return cls(count_token=count_token, list_start=list_start,
-                   scalar_tokens=scalar_tokens, matrix=matrix)
+            matrix = (matrix.get("rows_token"), matrix.get("cols_token"),
+                      matrix.get("cols"), matrix["start"])
+        return cls(count_token=fmt.get("count_token"), list_start=fmt.get("list_start"),
+                   scalar_tokens=tuple(fmt.get("scalar_tokens") or ()), matrix=matrix,
+                   rest=rest, derived=derived)
 
     # -- description -------------------------------------------------------
     @property
@@ -140,7 +136,13 @@ class InputShape:
         for index in self.scalar_tokens:
             top = max(top, index + 1)
         if self.matrix is not None:
-            top = max(top, self.matrix[0] + 1, self.matrix[1] + 1, self.matrix[2] + 1)
+            rows_token, cols_token, cols, start = self.matrix
+            top = max(top, start + 1)
+            for index in (rows_token, cols_token):
+                if index is not None:
+                    top = max(top, index + 1)
+            if self.rest:
+                top = max(top, start + (cols or 1))
         return top
 
 
@@ -464,8 +466,9 @@ def _cpp(source, problem):
             "nothing to call. A constructor, a void method and a private helper are not a "
             "submission." % Path(source).name)
 
-    shape = InputShape.from_problem(problem)
-    chosen, failures = _choose(candidates, shape, _cpp_params, _map_params)
+    parsed = _parsed(candidates, _cpp_params)
+    shape = _shape_for(problem, [params for _, params, _ in parsed if params is not None])
+    chosen, failures = _choose(parsed, shape, _map_params)
     name, return_type, params_text = chosen[0], chosen[1], chosen[2]
     params, mapping = chosen[3], chosen[4]
 
@@ -482,17 +485,36 @@ def _cpp(source, problem):
     return Plan(language="c++", kind="c++", entry="Solution::" + name,
                 signature="%s %s(%s)" % (_strip_qualifiers(return_type), name,
                                          ", ".join(p.raw for p in params)),
-                reads=_describe(shape, params, mapping), assumption="",
+                reads=_describe(shape, params, mapping), assumption=shape.derived,
                 wrapper_path=str(path), params=params)
 
 
-def _choose(candidates, shape, parse_params, mapper):
+def _parsed(candidates, parse_params):
+    """[(candidate, params, error)] for every public method.
+
+    Reading a signature is kept separate from fitting it to the input, because which
+    input layout a signature needs can only be worked out once its parameters are known
+    (see _shape_for). A signature this build cannot read is a failure to report against
+    that one candidate, not an exception that hides the others.
+    """
+    parsed = []
+    for candidate in candidates:
+        try:
+            parsed.append((candidate, parse_params(candidate[2]), ""))
+        except SubmissionRefused as exc:
+            parsed.append((candidate, None, exc.message))
+    return parsed
+
+
+def _choose(parsed, shape, mapper):
     """Pick the one candidate whose signature fits the input; refuse otherwise."""
     failures, chosen = [], []
-    for candidate in candidates:
-        name, _return, params_text = candidate[0], candidate[1], candidate[2]
+    for candidate, params, error in parsed:
+        name, params_text = candidate[0], candidate[2]
+        if params is None:
+            failures.append("%s(%s): %s" % (name, " ".join(params_text.split()), error))
+            continue
         try:
-            params = parse_params(params_text)
             mapping, assumption = mapper(params, shape)
         except SubmissionRefused as exc:
             failures.append("%s(%s): %s" % (name, " ".join(params_text.split()), exc.message))
@@ -501,11 +523,11 @@ def _choose(candidates, shape, parse_params, mapper):
     if len(chosen) == 1:
         return chosen[0], failures
     if not chosen:
-        if len(candidates) == 1:
+        if len(parsed) == 1:
             raise SubmissionRefused(failures[0])
         raise SubmissionRefused(
             "`class Solution` has %d public methods and none of them fits this problem's "
-            "input: %s" % (len(candidates), "; ".join(failures)))
+            "input: %s" % (len(parsed), "; ".join(failures)))
     raise SubmissionRefused(
         "`class Solution` has %d public methods that all fit this problem's input (%s), so "
         "this build will not guess which one answers it. Keep one public method, or add a "
@@ -663,9 +685,26 @@ def _cpp_declare(param, slot, shape, index=0):
         lines.append("    }")
         return lines
 
-    rows_token, cols_token, start = shape.matrix
-    lines = ["    long long rows_%s = std::stoll(tok[%d]);" % (name, rows_token),
-             "    long long cols_%s = std::stoll(tok[%d]);" % (name, cols_token),
+    rows_token, cols_token, cols, start = shape.matrix
+    lines = []
+    if rows_token is not None:
+        lines.append("    long long rows_%s = std::stoll(tok[%d]);" % (name, rows_token))
+    if cols_token is not None:
+        lines.append("    long long cols_%s = std::stoll(tok[%d]);" % (name, cols_token))
+    elif shape.rest:
+        lines.append("    if (((long long)tok.size() - %d) %% %d != 0) {" % (start, cols))
+        lines.append('        std::cerr << "wrapper: " << (tok.size() - %d)' % start)
+        lines.append('                  << " value(s) from token %d is not a whole number "'
+                     % start)
+        lines.append('                  << "of rows of %d\\n";' % cols)
+        lines.append("        return 3;")
+        lines.append("    }")
+        lines.append("    long long rows_%s = ((long long)tok.size() - %d) / %d;"
+                     % (name, start, cols))
+        lines.append("    long long cols_%s = %d;" % (name, cols))
+    else:
+        lines.append("    long long cols_%s = %d;" % (name, cols))
+    lines.extend([
              "    if ((long long)tok.size() < %d + rows_%s * cols_%s) {"
              % (start, name, name),
              '        std::cerr << "wrapper: the matrix says " << rows_%s << " by " << cols_%s'
@@ -679,7 +718,7 @@ def _cpp_declare(param, slot, shape, index=0):
              "        row.reserve((size_t)cols_%s);" % name,
              "        for (long long c = 0; c < cols_%s; ++c) {" % name,
              "            const std::string& cell = tok[%d + r * cols_%s + c];"
-             % (start, name)]
+             % (start, name)])
     if elem in ("int", "long long"):
         lines.append("            row.push_back(static_cast<%s>(std::stoll(cell)));" % elem_type)
     elif elem == "double":
@@ -840,12 +879,18 @@ def _python(source, problem):
     if _python_has_entry(tree):
         return Plan(language="python", kind="python")
 
-    shape = InputShape.from_problem(problem)
     candidates = _python_candidates(tree, source)
-    parsed = [(node, is_method, name, _python_params(node, is_method))
-              for node, is_method, name in candidates]
+    parsed = []
+    for node, is_method, name in candidates:
+        try:
+            parsed.append((node, is_method, name, _python_params(node, is_method), ""))
+        except SubmissionRefused as exc:
+            parsed.append((node, is_method, name, None, exc.message))
+    shape = _shape_for(problem, [entry[3] for entry in parsed if entry[3] is not None])
     chosen, failures = _choose_python(parsed, shape)
     node, is_method, entry_name, params, mapping, assumption = chosen
+    if shape.derived:
+        assumption = ("%s %s" % (assumption, shape.derived)).strip()
 
     digest = _digest(Path(source))
     wrapper = _python_wrapper(Path(source), entry_name, is_method, params, mapping, shape, digest,
@@ -860,7 +905,10 @@ def _python(source, problem):
 
 def _choose_python(parsed, shape):
     failures, chosen = [], []
-    for node, is_method, name, params in parsed:
+    for node, is_method, name, params, error in parsed:
+        if params is None:
+            failures.append("%s: %s" % (name, error))
+            continue
         try:
             mapping, assumption = _map_params(params, shape, python=True)
         except SubmissionRefused as exc:
@@ -988,14 +1036,26 @@ def _python_declare(param, slot, shape):
         if elem == "string":
             return ["    %s = list(tok[%d:%d + %s])" % (name, start, start, count)]
         return ["    %s = _auto(tok[%d:%d + %s])" % (name, start, start, count)]
-    rows_token, cols_token, start = shape.matrix
-    lines = ["    rows = int(tok[%d])" % rows_token,
-             "    cols = int(tok[%d])" % cols_token,
-             "    if len(tok) < %d + rows * cols:" % start,
-             "        _sys.stderr.write('wrapper: the matrix says %dx%d but the input is too "
-             "short\\n' % (rows, cols))",
-             "        return 3",
-             "    cells = tok[%d:%d + rows * cols]" % (start, start)]
+    rows_token, cols_token, cols, start = shape.matrix
+    lines = []
+    if rows_token is not None:
+        lines.append("    rows = int(tok[%d])" % rows_token)
+    if cols_token is not None:
+        lines.append("    cols = int(tok[%d])" % cols_token)
+    elif shape.rest:
+        lines.append("    if (len(tok) - %d) %% %d:" % (start, cols))
+        lines.append("        _sys.stderr.write('wrapper: %d value(s) from token %d is not a "
+                     "whole number of rows of %d\\n')" % (start, start, cols))
+        lines.append("        return 3")
+        lines.append("    rows = (len(tok) - %d) // %d" % (start, cols))
+        lines.append("    cols = %d" % cols)
+    else:
+        lines.append("    cols = %d" % cols)
+    lines.extend(["    if len(tok) < %d + rows * cols:" % start,
+                  "        _sys.stderr.write('wrapper: the matrix says %dx%d but the input is "
+                  "too short\\n' % (rows, cols))",
+                  "        return 3",
+                  "    cells = tok[%d:%d + rows * cols]" % (start, start)])
     if elem == "int":
         lines.append("    %s = [[int(cells[r * cols + c]) for c in range(cols)] "
                      "for r in range(rows)]" % name)
@@ -1012,6 +1072,81 @@ def _python_declare(param, slot, shape):
 
 
 # ------------------------------------------------------- params <-> the format
+CONTAINER_KINDS = ("list", "matrix")
+
+
+def _container_need(params):
+    """(container, scalars) the signature needs, or (None, scalars) when it cannot.
+
+    "auto" is a Python parameter with no annotation: which container it is has not been
+    decided yet, so a derivation may try both and keep the one the samples settle.
+    """
+    matrices = [p for p in params if p.kind == "matrix"]
+    lists = [p for p in params if p.kind == "list"]
+    scalars = len([p for p in params if p.kind == "scalar"])
+    if len(matrices) > 1 or (matrices and lists):
+        return (None, scalars)
+    if matrices:
+        return ("matrix", scalars)
+    if lists:
+        return ("list", scalars)
+    if any(p.kind == "auto" for p in params):
+        return ("auto", scalars)
+    return (None, scalars)
+
+
+def _shape_for(problem, param_lists):
+    """The input layout for these signatures: meta.json's `format`, or a derived one.
+
+    A problem that declares no `format` at all still has the official samples, and those
+    settle a layout when they show one: every sample line, every count, every row width.
+    Deriving is not guessing - judgekit/inputformat.py returns a layout only when the
+    samples support exactly one reading of them, and this asks for exactly one of them
+    per signature.
+
+    A format that IS declared and does not fit the signature is still refused by name:
+    the problem's author said something, and a disagreement with it is worth reporting
+    rather than papering over with a layout they did not write.
+    """
+    try:
+        return InputShape.from_problem(problem)
+    except SubmissionRefused as exc:
+        if problem is None or getattr(problem, "format", None):
+            raise
+        needs = {_container_need(params) for params in param_lists}
+        if len(needs) != 1:
+            raise
+        container, scalars = needs.pop()
+        if container is None:
+            raise
+        samples = inputformat.read_samples(problem.dir)
+        if not samples:
+            raise SubmissionRefused(
+                "%s There are no official samples in %s to derive it from either."
+                % (exc.message, problem.dir))
+        kinds = list(CONTAINER_KINDS) if container == "auto" else [container]
+        found, reasons = [], []
+        for kind in kinds:
+            try:
+                fmt, why = inputformat.derive(samples, kind, scalars)
+            except inputformat.FormatError as error:
+                reasons.append(str(error))
+                continue
+            found.append((fmt, why))
+        if len(found) == 1:
+            fmt, why = found[0]
+            return InputShape.from_format(fmt, derived=(
+                "meta.json declares no `format`, so this layout was derived from the %d "
+                "official sample(s): %s." % (len(samples), why)))
+        if not found:
+            raise SubmissionRefused(
+                "%s The %d official sample input(s) do not settle one either: %s"
+                % (exc.message, len(samples), "; ".join(reasons)))
+        raise SubmissionRefused(
+            "%s The %d official sample input(s) read as either a list or a matrix, and "
+            "choosing between them would be a guess." % (exc.message, len(samples)))
+
+
 def _map_params(params, shape, python=False):
     """Pair every parameter with a slot in the input, or refuse by name.
 
@@ -1073,7 +1208,7 @@ def _map_params(params, shape, python=False):
                 "parameter `%s` is a vector<vector<...>> but meta.json's `format` describes a "
                 "flat list (count_token / list_start). Add `format.matrix` = {rows_token, "
                 "cols_token, start}, or give the solution a main()." % matrices[0].name)
-        mapping.append(("matrix", shape.matrix[2], None))
+        mapping.append(("matrix", shape.matrix[3], None))
     if lists:
         if not shape.has_list:
             raise SubmissionRefused(
@@ -1124,10 +1259,18 @@ def _describe(shape, params, mapping):
         elif kind == "list":
             slots.append((first, "n values from token %d -> %s" % (first, name)))
         else:
-            rows, cols, start = shape.matrix
-            slots.append((min(rows, cols, start),
-                          "tokens %d and %d = rows and columns, then rows*cols values from "
-                          "token %d -> %s" % (rows, cols, start, name)))
+            rows_token, cols_token, cols, start = shape.matrix
+            if shape.rest:
+                slots.append((start, "rows of %d value(s) from token %d to the end -> %s"
+                              % (cols, start, name)))
+            elif cols_token is not None:
+                slots.append((min(rows_token, cols_token, start),
+                              "tokens %d and %d = rows and columns, then rows*cols values "
+                              "from token %d -> %s" % (rows_token, cols_token, start, name)))
+            else:
+                slots.append((min(rows_token, start),
+                              "token %d = the row count, %d value(s) per row from token %d "
+                              "-> %s" % (rows_token, cols, start, name)))
     return ", ".join(text for _, text in sorted(slots))
 
 

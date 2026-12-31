@@ -200,17 +200,42 @@ and the plain-function Python form (`def kthDistinct(arr, k):` with no class).
 | `bool` | `1`, `true` or `True` |
 | `double`, `float` | one token, parsed as a number |
 | `vector<int>`, `vector<long long>`, `vector<string>`, `vector<bool>`, `vector<double>` | `n` tokens from the list start |
-| `vector<vector<int>>`, `vector<vector<long long>>`, `vector<vector<string>>` | rows and columns from two tokens, then rows*cols values |
+| `vector<vector<int>>`, `vector<vector<long long>>`, `vector<vector<string>>` | the rows and columns the format declares, then the cells |
 
 `const` and `&` on any of those are fine, since the wrapper passes a local
 variable. A `vector` parameter is filled from `format.list_start` and its length
-comes from `format.count_token`; a nested vector needs `format.matrix` in
-meta.json:
+comes from `format.count_token`; a nested vector needs `format.matrix`. The
+layout is read from `meta.json`, and it can say any of these:
 
-    "format": {"count_token": 0, "matrix": {"rows_token": 0, "cols_token": 1, "start": 2}}
+    {"count_token": 0, "list_start": 1}                          a count, then that many values
+    {"count_token": 0, "scalar_tokens": [1], "list_start": 2}     a count, a scalar, then values
+    {"matrix": {"rows_token": 0, "cols_token": 1, "start": 2}}    rows and columns, then cells
+    {"matrix": {"rows_token": 0, "cols": 2, "start": 1}}          a row count, then fixed-width rows
+    {"matrix": {"rest": true, "cols": 2, "start": 1}}             a count, then fixed-width rows
+                                                                 running to the end of the input
 
-`problems/row_sums` is bundled as that example, with a `vector<vector<int>>`
-parameter and a `vector<long long>` return.
+`problems/row_sums` is the two-count example, with a `vector<vector<int>>`
+parameter and a `vector<long long>` return. `problems/star_graph` is the `rest`
+example: `n`, then `n - 1` lines of two nodes each, where the first token counts
+nodes and not edges, so no count token in the input is the row count.
+
+    wrapper : reads stdin as token 0 = the count, rows of 2 value(s) from token 1 to the end -> edges
+
+**When `meta.json` declares no `format` at all**, the wrapper derives one from the
+problem's official samples (`samples.json`, or `samples/*.in`). It is not a guess:
+`judgekit/inputformat.py` offers only the layouts the samples' own lines and
+counts support, keeps the ones that consume every sample exactly, and returns one
+only when exactly one reading is left. When two readings survive, it refuses
+rather than picking one, and says which two. When it does derive a layout, the
+report says so under the wrapper line:
+
+    wrapper : reads stdin as token 0 = the count, rows of 2 value(s) from token 1 to the end -> edges
+              meta.json declares no `format`, so this layout was derived from the 3 official
+              sample(s): the first line holds a count, then rows of 2 to the end of the input.
+
+A format that *is* declared and does not fit the signature is not overridden: the
+refusal below names the disagreement, because the author said something and it is
+worth knowing it was not honoured.
 
 The return value is printed the way the answer check compares it: one token per
 value, space separated, nested vectors one row per line. A `double` is
@@ -234,6 +259,7 @@ name, with exit 2 and no traceback:
 | two list parameters, or a list where the format declares none | named, with what the format does declare |
 | a scalar count that disagrees with format.scalar_tokens | "the method takes 2 scalar parameter(s) but meta.json's format declares 1" |
 | a nested vector with no format.matrix | "is a vector<vector<...>> but meta.json's format describes a flat list" |
+| no `format` at all, and the samples do not settle one | the message above, then "The N official sample input(s) do not settle one either: ..." |
 | a Python file whose only function is `def main()` and never calls it | "defines main() but never calls it" |
 
 Python annotations are used when they are there: `List[int]`, `List[str]`,
@@ -275,20 +301,33 @@ validator first, so a malformed shrink cannot fake a failure.
 ## The self-check, which is the part that decides whether this is trustworthy
 
 A generated suite is never used to judge a solution until it has answered the
-official samples. Six rules, in this order:
+official samples. Seven rules, in this order:
 
 1. every generated file compiles
 2. `meta.json` loads and declares a usable size bound
-3. the validator accepts **every official sample input**
-4. the brute force reproduces **every official sample answer**
-5. for every shape the search plan will ask for, the generator produces an input
+3. `meta.json`'s `format` **consumes every official sample exactly**: every token
+   read once, and the last one read last
+4. the validator accepts **every official sample input**
+5. the brute force reproduces **every official sample answer**
+6. for every shape the search plan will ask for, the generator produces an input
    the validator accepts **and** the brute force answers inside its time limit
-6. if the model wrote `explain.py`, it runs on one sample without crashing
+7. if the model wrote `explain.py`, it runs on one sample without crashing
 
-Rules 3 and 4 are the ones that matter: a brute force that disagrees with the
-official samples is a wrong oracle, and a wrong oracle accuses correct solutions.
-Rule 5 is what stops a generator from emitting `n=0` and having the validator
-throw every single test away.
+Rules 4 and 5 are the ones that matter for correctness: a brute force that
+disagrees with the official samples is a wrong oracle, and a wrong oracle accuses
+correct solutions. Rule 6 is what stops a generator from emitting `n=0` and having
+the validator throw every single test away.
+
+Rule 3 is what stops a suite from being accepted, cached, and then failing at the
+first pasted solution. `format` is what the wrapper reads to fill a method's
+parameters, and a suite without one can only judge a program that reads stdin. The
+check runs the same arithmetic the wrapper does, on the samples, and the failure
+says what did not add up:
+
+    FAILED meta.json's format binds every official sample: sample 1 (samples.json #1)
+    is 7 token(s) in 4 line(s) (1, 2, 2, 2): 2 token(s) after the last one the format
+    uses (token 4): 4 2. The declared format reads token 0 = the count, the values
+    from token 1.
 
 On failure the failing checks go back to the model with the observed values, and
 after `--attempts N` (default 3) failures it refuses, exits 3, and writes nothing:
@@ -431,9 +470,18 @@ The model returns ONE JSON object, with code as strings inside it:
 `limits` uses the keys the statement actually has: `n` for the size, `t` for the
 test-case count, `a_i` for the value range, one key per extra scalar. Every entry
 needs an integer `min` and `max` with `min <= max`, and `n` is mandatory because
-the plan needs a size bound. `format` describes a count-then-values input for the
-generic shrinker. `answer.check` is `tokens` (exact, whitespace-normalised) or
-`float` (with `epsilon`).
+the plan needs a size bound. `answer.check` is `tokens` (exact,
+whitespace-normalised) or `float` (with `epsilon`).
+
+`format` is required, and the prompt says so in those words. It is the layout the
+wrapper reads to fill a pasted method's parameters, and a reply without one is
+rejected by name (`meta.format is missing`) before any of its code runs. The
+prompt lists the five layouts, says to use `cols` when the input never states a
+row's width and `rest: true` when the rows run to the end, and warns that the
+format has to consume every token of every sample exactly. A `multi_test` problem
+is the one exception in what is *checked*: its input holds several cases, so no
+method call maps onto it and all the harness reads from `format` there is
+`count_token`, which labels the run.
 
 The programs are ordinary programs:
 
@@ -463,6 +511,7 @@ object is still refused). `compile()` is used, never `exec()`.
 | `limits` empty, or a key without min/max | named field by field |
 | `min > max`, missing `n`, negative `n.min` | `meta.limits.n has min 10 > max 5` |
 | `answer.check` that is neither `tokens` nor `float` | `meta.answer.check is 'exact'; use "tokens" or "float"` |
+| no `format`, or one that cannot be read | `meta.format is missing. ... Declare one of: ...`, or `meta.format cannot be used: ...` |
 
 A rejection is not fatal: the message goes back to the model as feedback and the
 attempt budget is spent on a retry.
@@ -537,7 +586,7 @@ What happens, in this order, with nothing hidden behind a spinner:
 2. **The model writes the suite** - `gen.py`, `validator.py`, `brute.py`,
    `meta.json`, and optionally `shrink.py` and `explain.py` - exactly as
    `judge.py assets` does, under the same contract and the same three attempts.
-3. **The six-rule self-check runs**, live, rule by rule, against your samples. A
+3. **The seven-rule self-check runs**, live, rule by rule, against your samples. A
    suite whose brute force disagrees with your sample answers is refused, and the
    reason is shown instead of a problem.
 4. **Only an accepted suite is cached**, at `<JUDGE_CUSTOM_DIR>/<hash>/problem/`,
@@ -923,7 +972,7 @@ repo is that service, and it does not run a submission on the host: see
       spec.py                a statement folder
       contract.py            the prompt, the reply schema, rejection
       providers.py           stub and gemini providers
-      selfcheck.py           the six rules
+      selfcheck.py           the seven rules
       assets.py              retry loop, refusal, writing the suite
       timing.py              the size ladder, the fit, the timing verdicts
       dotenv.py              a .env next to judge.py, without a dependency
@@ -931,7 +980,8 @@ repo is that service, and it does not run a submission on the host: see
     web/                     React + Vite + TypeScript
     problems/                the fixtures: pair_sum, max_subarray, count_distinct,
                              kth_distinct, tiny_pairs (n <= 300, the skip path),
-                             row_sums (a matrix, for the nested-vector wrapper)
+                             row_sums (a matrix, for the nested-vector wrapper),
+                             star_graph (a count then pairs, for `rest`)
     specs/                   statement + samples for the same problems
     stubs/                   recorded model replies, good and bad
     solutions/               correct and deliberately wrong candidate solutions
