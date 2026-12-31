@@ -1,5 +1,5 @@
 import { navigate } from "../../App";
-import Scene from "./Scene";
+import PlateScene from "./PlateScene";
 import "./hero.css";
 
 function ShortcutStack({ className }: { className: string }) {
@@ -22,7 +22,7 @@ export default function CinematicHero() {
         <symbol id="arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M5 12h14M13 5l7 7-7 7" /></symbol>
       </svg>
       <section id="top" className="hero" aria-label="counterexample finds the smallest input that breaks a solution">
-        <Scene
+        <PlateScene
           className="hero-scene"
           src="/media/falsify-hero-world.jpg"
           mobileSrc="/media/falsify-hero-mobile.jpg"

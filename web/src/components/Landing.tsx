@@ -3,7 +3,7 @@ import type { Example, Health } from "../types";
 import { api } from "../api";
 import { navigate } from "../App";
 import CinematicHero from "./cinematic/Hero";
-import Scene from "./cinematic/Scene";
+import PlateScene from "./cinematic/PlateScene";
 
 import DiffIO from "./DiffIO";
 import { KindBadge } from "./parts";
@@ -228,7 +228,7 @@ export default function Landing({ health }: { health: Health | null }) {
       </section>
 
 <section className="about" id="about" aria-label="About counterexample">
-        <Scene
+        <PlateScene
           className="about-scene"
           src="/media/falsify-about-classroom.jpg"
           focus="center 45%"
@@ -267,7 +267,7 @@ export default function Landing({ health }: { health: Health | null }) {
             {CARDS.map((card) => (
               <div key={card.id} className="card liquid-glass" id={card.id}>
                 <div className="vid">
-                  <Scene
+                  <PlateScene
                     src={card.src}
                     focus="center 42%"
                     subject={card.subject}
@@ -287,7 +287,7 @@ export default function Landing({ health }: { health: Health | null }) {
       </section>
 
       <section className="cta" id="cta" aria-label="Start testing your solution">
-        <Scene
+        <PlateScene
           className="cta-scene"
           src="/media/falsify-cta-robot.jpg"
           focus="center 50%"
