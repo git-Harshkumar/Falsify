@@ -81,8 +81,26 @@ class Report:
         for check in self.failures():
             out.append("- %s: %s" % (check.name, check.detail or "failed"))
         out.append("")
+        shapes = []
+        for check in self.failures():
+            shape = _shape_in(check.name)
+            if shape and shape not in shapes:
+                shapes.append(shape)
+        if shapes:
+            out.append("The generator failed on these input shapes: %s. Cover each one "
+                       "explicitly - a new seed or a wider range does not produce a shape "
+                       "gen.py never generates." % ", ".join(shapes))
+            out.append("")
         out.append("These are real runs of your own code, not a static review.")
         return "\n".join(out)
+
+
+def _shape_in(check_name):
+    """The input shape a failing generator check was about, from its name:
+    "gen.py sorted_asc (seed 0)" -> "sorted_asc"."""
+    import re
+    match = re.match(r"gen\.py\s+(\S+)\s+\(seed", check_name or "")
+    return match.group(1) if match else ""
 
 
 def _truncate(text, limit=300):
@@ -185,9 +203,19 @@ def run_checks(problem_dir, spec, workdir, on_check=None):
         same, note = check_answer(problem, sample["output"], oracle.stdout)
         detail = ""
         if not same:
-            detail = ("official answer is %r, brute.py printed %r%s"
-                      % (_truncate(sample["output"], 120), _truncate(oracle.stdout, 120),
-                         (" (" + note + ")") if note else ""))
+            # The official answer is the reference, so a disagreement is brute.py's fault -
+            # not the generator's, and not the statement's. Show all three side by side:
+            # without the input, the model cannot tell a misread problem from a bad sample.
+            detail = ("brute.py disagrees with the official sample.\n"
+                      "    input    : %s\n"
+                      "    expected : %s\n"
+                      "    brute.py : %s%s\n"
+                      "    The statement's own answer is the reference, so brute.py is the "
+                      "file to fix here, not gen.py."
+                      % (_truncate(" ".join(sample["input"].split()), 200),
+                         _truncate(sample["output"], 120),
+                         _truncate(oracle.stdout, 120),
+                         ("\n    note     : " + note) if note else ""))
         add(Check("sample %d answered by brute.py" % index, same, detail))
 
     plan = build_plan(problem)

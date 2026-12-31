@@ -24,9 +24,17 @@ _sleep = time.sleep
 
 
 class ProviderError(Exception):
-    def __init__(self, message, status=None):
+    """The model did not answer.
+
+    `retryable` separates "the provider is down right now" - a 503, a timeout, a dropped
+    connection - from "this call can never work" - a missing stub fixture, a bad key, a
+    malformed endpoint. Only the first kind is worth retrying without using up an attempt.
+    """
+
+    def __init__(self, message, status=None, retryable=True):
         super().__init__(message)
         self.status = status
+        self.retryable = retryable
 
 
 class Provider:
@@ -70,11 +78,12 @@ class StubProvider(Provider):
     def __init__(self, directory):
         self.dir = Path(directory).expanduser().resolve()
         if not self.dir.is_dir():
-            raise ProviderError("no such stub folder: %s" % self.dir)
+            raise ProviderError("no such stub folder: %s" % self.dir, retryable=False)
         self.available = sorted({self._index(p) for p in self.dir.iterdir()
                                  if self._index(p) is not None})
         if not self.available:
-            raise ProviderError("%s holds no attempt1.txt or attempt1/ fixture" % self.dir)
+            raise ProviderError("%s holds no attempt1.txt or attempt1/ fixture" % self.dir,
+                                retryable=False)
         self.name = "stub:%s" % self.dir.name
         self.calls = []
 
@@ -94,7 +103,30 @@ class StubProvider(Provider):
             return max(below)
         return min(self.available)
 
+    def _next_failure(self):
+        """A queued failure to raise before any reply, one line at a time from
+        `errors.txt` in the stub folder. This is how a test asks for "503, 503, then a
+        good reply" without a network: the file shrinks as the failures are spent."""
+        path = self.dir / "errors.txt"
+        if not path.is_file():
+            return None
+        lines = [line.strip() for line in path.read_text(encoding="utf-8").splitlines()
+                 if line.strip()]
+        if not lines:
+            return None
+        head, rest = lines[0], lines[1:]
+        path.write_text(("\n".join(rest) + "\n") if rest else "", encoding="utf-8")
+        return head
+
     def complete(self, prompt, attempt):
+        failure = self._next_failure()
+        if failure is not None:
+            status = None
+            parts = failure.split()
+            if len(parts) >= 2 and parts[0].upper() == "HTTP" and parts[1].isdigit():
+                status = int(parts[1])
+            self.calls.append((attempt, None, "error: " + failure))
+            raise ProviderError(failure, status=status)
         index = self._pick(attempt)
         raw = self.dir / ("attempt%d.txt" % index)
         if raw.is_file():
@@ -104,14 +136,14 @@ class StubProvider(Provider):
         folder = self.dir / ("attempt%d" % index)
         if not folder.is_dir():
             raise ProviderError("stub fixture for attempt %d is missing in %s"
-                                % (index, self.dir))
+                                % (index, self.dir), retryable=False)
         meta_path = folder / "meta.json"
         if not meta_path.is_file():
-            raise ProviderError("%s has no meta.json" % folder)
+            raise ProviderError("%s has no meta.json" % folder, retryable=False)
         try:
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
         except ValueError as exc:
-            raise ProviderError("%s is not valid JSON: %s" % (meta_path, exc))
+            raise ProviderError("%s is not valid JSON: %s" % (meta_path, exc), retryable=False)
         reply = {"meta": meta}
         for key, filename in (("gen_py", "gen.py"), ("validator_py", "validator.py"),
                               ("brute_py", "brute.py"), ("shrink_py", "shrink.py"),
@@ -230,7 +262,8 @@ class GeminiProvider(Provider):
                 raise ProviderError("the Gemini call failed: %s" % exc)
 
             if not retryable:
-                raise ProviderError(last_message, status=last_status)
+                # 400, 404, a bad key: retrying cannot help, so this is not an outage
+                raise ProviderError(last_message, status=last_status, retryable=False)
             if request_attempt == 3:
                 status_text = ("HTTP %s" % last_status if last_status is not None
                                else "network/timeout error")

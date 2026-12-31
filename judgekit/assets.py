@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import shutil
 import tempfile
+import time
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -108,7 +109,8 @@ def _manifest(spec, provider, attempts, report, assets):
 
 
 def build_assets(spec_dir, out_dir, provider, attempts=3, force=False, say=None,
-                 refused_root=None, workroot=None, on_step=None):
+                 refused_root=None, workroot=None, on_step=None, provider_budget_s=60.0,
+                 sleep=time.sleep):
     """Run the whole chain. Returns Outcome, or raises SetupError / Refused.
 
     `say` is the human's line-by-line transcript (the CLI). `on_step` is the same
@@ -146,16 +148,42 @@ def build_assets(spec_dir, out_dir, provider, attempts=3, force=False, say=None,
     step({"type": "start", "provider": provider.describe(),
           "samples": len(spec.samples)})
 
+    provider_deadline = time.monotonic() + provider_budget_s
+    provider_retries = 0
+
     for attempt in range(1, attempts + 1):
         say("attempt %d/%d" % (attempt, attempts))
         step({"type": "attempt", "attempt": attempt, "attempts": attempts})
         prompt = build_prompt(spec, feedback=feedback)
-        try:
-            reply = provider.complete(prompt, attempt)
-        except ProviderError as exc:
-            step({"type": "provider_error", "attempt": attempt, "message": str(exc)})
-            raise Refused("the provider failed on attempt %d: %s" % (attempt, exc),
-                          attempt, None, history)
+        while True:
+            try:
+                reply = provider.complete(prompt, attempt)
+                break
+            except ProviderError as exc:
+                # A 503, a timeout or a dropped connection is not the model's answer, so
+                # it must not use up an attempt: retry the same one. The budget is wall
+                # clock, so a provider that is down for good stops instead of hanging.
+                if not getattr(exc, "retryable", True):
+                    step({"type": "provider_error", "attempt": attempt,
+                          "message": str(exc)})
+                    raise Refused("the provider cannot answer: %s" % exc, attempt - 1,
+                                  None, history)
+                if time.monotonic() >= provider_deadline:
+                    step({"type": "provider_unavailable", "attempt": attempt,
+                          "retries": provider_retries, "message": str(exc)})
+                    raise Refused(
+                        "provider unavailable: %s. The model never answered, so no "
+                        "generation attempt was used up and nothing was written. Check the "
+                        "provider's key, quota and network, then run this again."
+                        % exc, attempt - 1, None, history)
+                delay = min(8.0, 0.5 * (2 ** provider_retries))
+                provider_retries += 1
+                step({"type": "provider_retry", "attempt": attempt,
+                      "retries": provider_retries, "in_seconds": delay,
+                      "message": str(exc)})
+                say("  provider error, retrying attempt %d in %.1fs: %s"
+                    % (attempt, delay, exc))
+                sleep(delay)
 
         try:
             assets = parse_reply(reply)
@@ -204,9 +232,19 @@ def build_assets(spec_dir, out_dir, provider, attempts=3, force=False, say=None,
                            assets.get("notes", ""), history)
 
         failures = report.failures()
+        summary = ("%s: %s" % (failures[0].name, failures[0].detail or "failed")
+                   if failures else "")
         history.append("attempt %d: %d of %d checks failed (%s)"
                        % (attempt, len(failures), report.total,
                           "; ".join(c.name for c in failures[:3])))
+        if failures:
+            say("  attempt %d failed %d of %d: %s"
+                % (attempt, len(failures), report.total,
+                   " | ".join("%s: %s" % (c.name, (c.detail or "failed").splitlines()[0])
+                              for c in failures[:3])))
+        step({"type": "attempt_failed", "attempt": attempt, "failed": len(failures),
+              "total": report.total, "first": summary,
+              "names": [c.name for c in failures[:6]]})
         feedback = report.feedback()
         say("")
 
@@ -220,6 +258,9 @@ def build_assets(spec_dir, out_dir, provider, attempts=3, force=False, say=None,
             saved_dir = None
 
     last = history[-1] if history else ""
+    if last and "answered by brute.py" in last:
+        last = ("brute.py never matched the official samples, so the suite's own oracle is "
+                "wrong and nothing it says can be trusted. " + last)
     if last:
         message = ("the model never produced a usable suite in %d attempt(s). The last "
                    "attempt: %s" % (attempts, last))
