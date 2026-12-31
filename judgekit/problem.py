@@ -28,6 +28,19 @@ class ProblemError(Exception):
     pass
 
 
+def _tidy(text):
+    """One input, without the trailing blank lines a generator may print.
+
+    A generator that prints the value and then a newline has printed one line of content.
+    A validator that counts lines must not be handed the difference: the shape of the
+    input is what the generator wrote, not how it ended.
+    """
+    lines = [line.rstrip() for line in str(text).replace("\r\n", "\n").split("\n")]
+    while lines and not lines[-1]:
+        lines.pop()
+    return "\n".join(lines) + "\n"
+
+
 class Problem:
     def __init__(self, directory, workdir):
         self.dir = Path(directory).resolve()
@@ -89,7 +102,7 @@ class Problem:
             except Exception:                      # noqa: BLE001 - fall back, never crash
                 pass
         text, label = self._generate_with_gen(shape, seed, gen_override, n_cap)
-        return text, label, "gen.py"
+        return _tidy(text), label, "gen.py"
 
     def generate(self, shape, seed, gen_override=None, n_cap=None):
         text, label, _source = self.generate_with_source(shape, seed, gen_override, n_cap)

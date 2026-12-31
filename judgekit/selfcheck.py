@@ -190,6 +190,17 @@ def run_checks(problem_dir, spec, workdir, on_check=None):
 
     for index, sample in enumerate(spec.samples, 1):
         valid, why = problem.validate(sample["input"])
+        if not valid:
+            # The official sample is the reference. A validator that wants something the
+            # sample does not have - an invented prefix, a different order - is the file
+            # at fault, and the next attempt has to be told that in those words.
+            why = ("the validator refused the official sample: %s\n"
+                   "    the sample reads : %s\n"
+                   "    If validator.py expects something this line does not contain - a "
+                   "prefix such as `s = `, a different order, an extra header - then "
+                   "validator.py is the file to fix: the sample is the reference, not the "
+                   "validator." % (_truncate(why, 200),
+                                   _truncate(" ".join(sample["input"].split()), 200)))
         add(Check("sample %d accepted by validator" % index, valid, why))
         if not valid:
             continue
