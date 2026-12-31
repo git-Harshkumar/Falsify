@@ -40,9 +40,24 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
     body = { message: text.slice(0, 400) };
   }
   if (!res.ok) {
-    const b = body as { error?: string; message?: string };
+    const b = body as {
+      error?: string;
+      message?: string;
+      // FastAPI's own validation failures arrive as `detail`, not `message`: without
+      // reading it the UI can only say "Unprocessable Entity" and the field that was
+      // missing is lost. Name the field instead.
+      detail?: { loc?: (string | number)[]; msg?: string }[] | string;
+    };
+    let detail = "";
+    if (Array.isArray(b?.detail)) {
+      detail = b.detail
+        .map((d) => `${(d.loc ?? []).join(".")}: ${d.msg ?? "invalid"}`)
+        .join("; ");
+    } else if (typeof b?.detail === "string") {
+      detail = b.detail;
+    }
     throw new ApiError(res.status, b?.error ?? "http_" + res.status,
-      b?.message ?? res.statusText);
+      b?.message ?? (detail || res.statusText));
   }
   return body as T;
 }
