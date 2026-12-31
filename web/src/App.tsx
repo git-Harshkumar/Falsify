@@ -58,8 +58,14 @@ export default function App() {
   const shareMatch = path.match(/^\/r\/([A-Za-z0-9]+)\/?$/);
   const view = shareMatch ? "share" : path.startsWith("/workbench") ? "workbench" : "landing";
 
+  useEffect(() => {
+    const isLanding = view === "landing";
+    document.documentElement.classList.toggle("landing-route", isLanding);
+    document.body.classList.toggle("landing-route", isLanding);
+  }, [view]);
+
   return (
-    <div className="shell">
+    <div className={`shell ${view === "landing" ? "landing-shell" : ""}`}>
       <div className="topbar">
         <a className="brand" href="/" onClick={(e) => { e.preventDefault(); navigate("/"); }}>
           <span className="glyph">&#9608;</span>

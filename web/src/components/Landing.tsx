@@ -3,13 +3,20 @@ import type { Example, Health } from "../types";
 import { api } from "../api";
 import { navigate } from "../App";
 import CinematicHero from "./cinematic/Hero";
-import Reveal from "./Reveal";
+import Scene from "./cinematic/Scene";
+
 import DiffIO from "./DiffIO";
 import { KindBadge } from "./parts";
 import { readEvents, useRunner } from "../hooks/useRunner";
 
 // This is the real output of the CLI on solutions/kth_distinct_class_only.cpp,
 // a real LeetCode submission: class only, no main, nothing added by hand.
+
+const CARDS = [
+  { id: "search-card", step: "01 / Search", title: "Find a wrong answer", src: "/media/falsify-card-search.jpg", subject: "50% 48%", action: "Search the cases" },
+  { id: "minimise-card", step: "02 / Minimise", title: "Shrink the failure", src: "/media/falsify-card-minimise.jpg", subject: "50% 45%", action: "Minimise the input" },
+  { id: "verify-card", step: "03 / Verify", title: "Check it with an oracle", src: "/media/falsify-card-verify.jpg", subject: "50% 48%", action: "Verify the result" },
+];
 
 const VERSUS: { label: string; leetcode: string; here: string }[] = [
   {
@@ -182,126 +189,128 @@ function TryPanel({ health }: { health: Health | null }) {
     </div>
   );
 }
-
 export default function Landing({ health }: { health: Health | null }) {
   return (
     <>
-      <CinematicHero health={health} />
-      <div className="landing">
+      <CinematicHero />
 
-      <section className="versus">
-        <Reveal>
-          <div className="section-title">
-            <h2>What a judge tells you, and what this tells you</h2>
-            <span>same submission, more of the answer</span>
+      <section className="try-band" id="try" aria-label="Try counterexample on a submission with a real bug">
+        <div className="wrap">
+          <div className="ghead">
+            <h2 className="h3 anton">Try it on<span className="l2"><span className="cond">a real</span> bug</span></h2>
+            <p className="band-note">No install, no key, nothing to set up. This runs the same pipeline the CLI runs.</p>
           </div>
-        </Reveal>
-        <div className="versus-table">
-          <div className="versus-row head">
-            <span />
-            <span className="mono">a judge</span>
-            <span className="mono">counterexample</span>
-          </div>
-          {VERSUS.map((row, i) => (
-            <Reveal key={row.label} delay={i * 70} className="versus-row-wrap">
-              <div className="versus-row">
-                <span className="versus-label">{row.label}</span>
-                <span className="versus-old">{row.leetcode}</span>
-                <span className="versus-new">{row.here}</span>
-              </div>
-            </Reveal>
-          ))}
-        </div>
-      </section>
-
-      <section className="try-section">
-        <Reveal>
-          <div className="section-title">
-            <h2>Try it here, on a submission with a real bug</h2>
-            <span>no install, no key, nothing to set up</span>
-          </div>
-        </Reveal>
-        <Reveal delay={80}>
           <TryPanel health={health} />
-        </Reveal>
-      </section>
-
-      <section id="how">
-        <Reveal>
-          <div className="section-title">
-            <h2>What it does, in order</h2>
-            <span>the same pipeline the CLI runs</span>
-          </div>
-        </Reveal>
-        <div className="cols3">
-          <Reveal delay={0} className="col">
-            <span className="n">01</span>
-            <h3>The plan comes from the constraints</h3>
-            <p>
-              Declared limits decide the shapes: tiny inputs first, then the degenerate sizes, the
-              all-equal case, sorted, reverse sorted, and the largest input the oracle can still
-              afford. Nothing is typed in by hand, so a new problem gets a sensible plan for free.
-            </p>
-          </Reveal>
-          <Reveal delay={90} className="col">
-            <span className="n">02</span>
-            <h3>Minimise, don't hand-wave</h3>
-            <p>
-              The first failing input is rarely the useful one. It is shrunk greedily while the
-              disagreement survives, and every candidate is re-checked against the oracle, so the
-              input you get back is the smallest one that still proves the bug.
-            </p>
-          </Reveal>
-          <Reveal delay={180} className="col">
-            <span className="n">03</span>
-            <h3>Timing is a separate verdict</h3>
-            <p>
-              A correct solution can still be too slow. After the search finds nothing, the
-              solution runs alone at growing sizes and the growth is fitted. The report says
-              measured or predicted, and never calls a timing verdict a wrong answer.
-            </p>
-          </Reveal>
         </div>
       </section>
 
-      <section>
-        <Reveal>
-          <div className="section-title">
-            <h2>The submission runs unmodified</h2>
-            <span>class Solution, no main</span>
+      <section className="vs-band" id="versus" aria-label="What a judge tells you, and what counterexample tells you">
+        <div className="wrap">
+          <div className="ghead">
+            <h2 className="h3 anton">What a judge<span className="l2">tells you</span></h2>
+            <p className="band-note">Same submission, more of the answer.</p>
           </div>
-        </Reveal>
-        <div className="cols3">
-          <Reveal className="col" delay={0}>
-            <h3>It writes the wrapper, not you</h3>
-            <p>
-              A LeetCode submission is a bare class with one method. The tool reads the signature,
-              maps each parameter onto the problem's input format, and generates the wrapper. If
-              the signature cannot be matched it refuses by name instead of guessing.
-            </p>
-          </Reveal>
-          <Reveal className="col" delay={90}>
-            <h3>One pipeline, two front doors</h3>
-            <p>
-              This site calls the same Python the command line calls. The report text you can open
-              under every result is the CLI's own output, not a second rendering that could drift.
-            </p>
-          </Reveal>
-          <Reveal className="col" delay={180}>
-            <h3>Strangers' code runs in a jail</h3>
-            <p>
-              {health?.execution.ready
-                ? `This server runs submissions in ${health.execution.backend}${
-                    health.execution.jail
-                      ? ": no network, read-only root, memory and pid caps, wall-clock kill."
-                      : " with no isolation. That is a development setting, not a deployment."
-                  }`
-                : "This server has no sandbox, so it refuses to execute anything at all."}
-            </p>
-          </Reveal>
+          <div className="vs-table">
+            <div className="vs-row vs-head">
+              <span />
+              <span className="mono">a judge</span>
+              <span className="mono">counterexample</span>
+            </div>
+            {VERSUS.map((row) => (
+              <div className="vs-row" key={row.label}>
+                <span className="vs-label">{row.label}</span>
+                <span className="vs-old">{row.leetcode}</span>
+                <span className="vs-new">{row.here}</span>
+              </div>
+            ))}
+          </div>
         </div>
       </section>
-      </div>
+
+<section className="about" id="about" aria-label="About counterexample">
+        <Scene
+          className="about-scene"
+          src="/media/falsify-about-classroom.jpg"
+          focus="center 45%"
+          subject="50% 46%"
+          glow="rgba(140,150,255,.24)"
+          alt="An astronaut standing in front of a lit window while others watch"
+        />
+        <div className="wrap">
+          <div className="toprow">
+            <h2 className="h2 anton">Hello!<br />I'm<span className="orb orb-long cond">counterexample</span></h2>
+            <p className="p">A wrong answer is a clue. counterexample tests the class you submitted and finds the input it gets wrong.</p>
+          </div>
+          <div className="botrow">
+            <div className="col">
+              <p className="p">Search the edge cases from the problem constraints.</p>
+              <p className="p">Keep the first case that breaks the solution.</p>
+            </div>
+            <div className="col r">
+              <p className="p">Shrink it until nothing smaller still fails.</p>
+              <p className="p">Check every step against an oracle.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section className="grid-sec" id="grid" aria-label="How counterexample finds a counterexample">
+        <div className="wrap">
+          <div className="ghead">
+            <h2 className="h3 anton">Three steps to<span className="l2"><span className="cond">one</span> proof</span></h2>
+            <a className="seeall anton" href="/workbench" onClick={(e) => { e.preventDefault(); navigate("/workbench"); }}>
+              <div className="row"><span className="see">Try</span><span className="stk"><span>your</span><span>code</span></span></div>
+              <div className="bar" />
+            </a>
+          </div>
+          <div className="cards">
+            {CARDS.map((card) => (
+              <div key={card.id} className="card liquid-glass" id={card.id}>
+                <div className="vid">
+                  <Scene
+                    src={card.src}
+                    focus="center 42%"
+                    subject={card.subject}
+                    glow="rgba(120,180,255,.22)"
+                    motes={false}
+                    alt={`${card.title}: an astronaut floating against a pale blue sky`}
+                  />
+                  <div className="ov liquid-glass">
+                    <div><small>{card.step}</small><b>{card.title}</b></div>
+                    <a className="go" href="/workbench" onClick={(e) => { e.preventDefault(); navigate("/workbench"); }} aria-label={card.action}><svg><use href="#arrow" /></svg></a>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      <section className="cta" id="cta" aria-label="Start testing your solution">
+        <Scene
+          className="cta-scene"
+          src="/media/falsify-cta-robot.jpg"
+          focus="center 50%"
+          subject="24% 48%"
+          glow="rgba(120,255,140,.22)"
+          alt="A signal robot standing in a coral reef, watching for a counterexample"
+        />
+        <div className="ctatext">
+          <div className="ctab anton">
+            <span className="gb cond">Go smaller</span>
+            <span className="join">Find the bug.</span>
+            Shrink the failing input.<br />Prove it against the oracle.<br />
+            <a className="cta-link" href="/workbench" onClick={(e) => { e.preventDefault(); navigate("/workbench"); }}>Open the workbench.</a>
+          </div>
+        </div>
+        <div className="csoc" aria-label="Page shortcuts">
+          <a className="sbtn liquid-glass" href="#grid" aria-label="See the three counterexample steps"><svg><use href="#search" /></svg></a>
+          <a className="sbtn liquid-glass" href="#about" aria-label="About counterexample"><svg><use href="#reduce" /></svg></a>
+          <a className="sbtn liquid-glass" href="/workbench" onClick={(e) => { e.preventDefault(); navigate("/workbench"); }} aria-label="Open the workbench"><svg><use href="#terminal" /></svg></a>
+        </div>
+      </section>
+
+      <div className="texture" aria-hidden="true" />
     </>
   );
 }
