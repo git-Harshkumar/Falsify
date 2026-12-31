@@ -5,6 +5,9 @@
     python judge.py timing TARGET --solution FILE     the timing stage alone
     python judge.py plan   TARGET                     the plan, before any run
     python judge.py problems                          what is bundled
+    python judge.py paste  FILE|-                     one pasted problem, read into
+                                                     a statement, its constraints and
+                                                     samples the checker can bind
 
 TARGET is either a problem folder (meta.json, gen.py, validator.py, brute.py) or
 a spec folder (statement.md plus samples). `check` takes both: given a spec it
@@ -107,6 +110,12 @@ def build_parser():
     plan.add_argument("target", help="problem folder")
 
     sub.add_parser("problems", help="list the bundled problem directories")
+
+    paste = sub.add_parser("paste", help="read a whole pasted problem: statement, "
+                                         "constraints, samples")
+    paste.add_argument("source", help="a file holding the paste, or - for stdin")
+    paste.add_argument("--json", action="store_true",
+                       help="the same reading as one JSON object, for a script")
     return parser
 
 
@@ -324,6 +333,61 @@ def _prepared_problem(target, workdir):
                     "them." % (path, path, path))
     raise Usage("%s is neither a problem folder (no meta.json) nor a spec folder "
                 "(no statement.md)" % path)
+
+
+@command("paste")
+def cmd_paste(args):
+    """One pasted problem in, the parts the suite builder needs out.
+
+    Reads, converts and reports; it never invents a sample. A paste it cannot read
+    is a `error:` line naming what was missing and exit 2.
+    """
+    from .paste import PasteError, parse
+
+    if args.source == "-":
+        text = sys.stdin.read()
+    else:
+        path = Path(args.source).expanduser()
+        if not path.is_file():
+            raise Usage("no such file: %s" % path)
+        text = path.read_text(encoding="utf-8")
+    try:
+        parsed = parse(text)
+    except PasteError as exc:
+        raise Usage(str(exc))
+
+    if args.json:
+        print(json.dumps({
+            "statement": parsed.statement,
+            "constraints": parsed.constraints,
+            "layout": parsed.layout,
+            "notes": parsed.notes,
+            "samples": [{"where": s.where, "input": s.input, "output": s.output,
+                         "raw_input": s.raw_input, "raw_output": s.raw_output,
+                         "explanation": s.explanation} for s in parsed.samples],
+            "text_for_model": parsed.text_for_model(),
+        }, indent=2))
+        return EXIT_OK
+
+    print("statement (%d characters):" % len(parsed.statement))
+    for line in parsed.statement.splitlines():
+        print("  " + line)
+    print("")
+    print("constraints: %s" % (", ".join(parsed.constraints) if parsed.constraints
+                               else "(none found)"))
+    print("layout: %s" % "; ".join(parsed.layout))
+    print("")
+    for sample in parsed.samples:
+        print("%s" % sample.where)
+        print("  pasted  : %s" % " / ".join(sample.raw_input.splitlines()))
+        print("  tokens  : %s" % " / ".join(sample.input.splitlines()))
+        print("  answer  : %s" % sample.raw_output)
+        print("  expected: %s" % " / ".join(sample.output.splitlines()))
+        if sample.explanation:
+            print("  why     : %s" % " ".join(sample.explanation.split())[:100])
+    for note in parsed.notes:
+        print("note: %s" % note)
+    return EXIT_OK
 
 
 @command("problems")

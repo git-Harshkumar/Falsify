@@ -70,6 +70,7 @@ class RunOptions(BaseModel):
 class CustomProblemRequest(BaseModel):
     statement: str | None = None
     samples: list | None = None
+    paste: str | None = None          # a whole problem pasted in one go, instead
 
 
 class RunRequest(BaseModel):
@@ -194,7 +195,10 @@ def create_custom_problem(payload: CustomProblemRequest, request: Request):
                             content={"error": "rate_limited", "message": exc.message},
                             headers={"Retry-After": str(exc.retry_after)})
     try:
-        job = service.custom.create(payload.statement, payload.samples, client)
+        if payload.paste is not None:
+            job = service.custom.create_from_paste(payload.paste, client)
+        else:
+            job = service.custom.create(payload.statement, payload.samples, client)
     except CustomError as exc:
         headers = {"Retry-After": str(exc.retry_after)} if exc.retry_after else None
         return JSONResponse(status_code=exc.status,

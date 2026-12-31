@@ -44,6 +44,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
 
+from judgekit import paste as paste_module
 from judgekit.assets import Refused, SetupError, build_assets
 from judgekit.contract import CONTRACT_VERSION
 from judgekit.providers import ProviderError, get_provider
@@ -449,6 +450,28 @@ class CustomProblems:
             self.jobs[job.id] = job
             self.pending[key] = job.id
         self.pool.submit(self._work, job)
+        return job
+
+    def create_from_paste(self, raw, client):
+        """One pasted problem instead of a statement field and a samples field.
+
+        The paste is read here, not in the browser, so the same reading applies to the
+        site, to curl and to the CLI: `judgekit/paste.py` splits the statement, the
+        constraints and the examples, converts the display form into the token form the
+        checker binds against, and refuses by name when it cannot. A paste it cannot
+        read never reaches the model and is never cached.
+        """
+        try:
+            parsed = paste_module.parse(raw)
+        except paste_module.PasteError as exc:
+            raise CustomError("paste_unreadable", str(exc), status=422)
+        job = self.create(parsed.text_for_model(), parsed.sample_pairs(), client)
+        job.add("paste", "read from one paste: %d sample(s)%s"
+                % (len(parsed.samples),
+                   (", %d constraint(s)" % len(parsed.constraints))
+                   if parsed.constraints else ""),
+                samples=[{"where": s.where, "input": s.input, "output": s.output}
+                         for s in parsed.samples])
         return job
 
     def _take_quota(self, client):
