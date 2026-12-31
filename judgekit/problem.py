@@ -75,7 +75,27 @@ class Problem:
         return run_command(cmd, stdin_text, timeout_ms, self.workdir / ("script-" + name),
                            output_limit=output_limit)
 
+    def generate_with_source(self, shape, seed, gen_override=None, n_cap=None):
+        """(text, label, source). The harness builds the structural shapes from the
+        declared layout; gen.py supplies the random ones and anything the harness
+        cannot express. Nothing here invents an input the validator refuses."""
+        if gen_override is None:
+            from . import shapes as shapes_module
+            try:
+                text, label = shapes_module.build(self, shape, seed, n_cap=n_cap)
+                return text, label, "harness"
+            except shapes_module.CannotBuild:
+                pass
+            except Exception:                      # noqa: BLE001 - fall back, never crash
+                pass
+        text, label = self._generate_with_gen(shape, seed, gen_override, n_cap)
+        return text, label, "gen.py"
+
     def generate(self, shape, seed, gen_override=None, n_cap=None):
+        text, label, _source = self.generate_with_source(shape, seed, gen_override, n_cap)
+        return text, label
+
+    def _generate_with_gen(self, shape, seed, gen_override=None, n_cap=None):
         script = Path(gen_override).resolve() if gen_override else self.dir / "gen.py"
         if not script.is_file():
             raise ProblemError("generator not found: %s" % script)

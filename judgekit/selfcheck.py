@@ -223,10 +223,14 @@ def run_checks(problem_dir, spec, workdir, on_check=None):
         seed = shape.seeds[0]
         label = "gen.py %s (seed %d)" % (shape.name, seed)
         try:
-            text, _ = problem.generate(shape.name, seed)
+            text, _size, source = problem.generate_with_source(shape.name, seed)
         except ProblemError as exc:
             add(Check(label, False, _truncate(exc)))
             continue
+        if source == "harness":
+            # the layout expressed this shape, so the harness built it and gen.py never
+            # had to remember it
+            label = "harness %s" % shape.name
         valid, why = problem.validate(text)
         if not valid:
             add(Check(label, False,
