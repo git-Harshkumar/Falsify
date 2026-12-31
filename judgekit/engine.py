@@ -188,6 +188,9 @@ def run_check(problem, solution, options=None, wrap=None, on_event=None):
         "rejected": [{"shape": s, "seed": sd, "reason": r} for s, sd, r in search.rejected],
         "errors": list(search.errors),
         "max_tests": options.max_tests,
+        "adversarial": {"tried": search.adversarial_tried,
+                        "skipped": [{"transform": name, "why": why}
+                                    for name, why in search.adversarial_skipped[:6]]},
     }
 
     # ---- nothing failed: the timing stage gets its say -------------------
@@ -203,7 +206,8 @@ def run_check(problem, solution, options=None, wrap=None, on_event=None):
             send("timing", timing=timing_json(timing), _live={"timing": timing})
 
         payload = {"verdict": "pass", "problem": problem.name,
-                   "tests_run": tests_run, "rejected": len(search.rejected)}
+                   "tests_run": tests_run, "rejected": len(search.rejected),
+                   "adversarial_tried": search.adversarial_tried}
         if wrapper is not None and wrapper.wrapped:
             payload["wrapper"] = wrapper.json()
         if timing is not None:

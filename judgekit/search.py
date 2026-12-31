@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from . import symmetry
 from .runner import run_command
 
 
@@ -136,6 +137,8 @@ class SearchResult:
     rejected: list = field(default_factory=list)   # (shape, seed, reason)
     failure: object = None
     errors: list = field(default_factory=list)
+    adversarial_tried: int = 0
+    adversarial_skipped: list = field(default_factory=list)
 
     @property
     def passed(self):
@@ -240,6 +243,34 @@ def run_search(problem, solution_cmd, plan, time_limit_ms, max_tests, gen_overri
             result.attempts.append(attempt)
             if on_attempt:
                 on_attempt(attempt)
+            if attempt.status == "pass":
+                # The input passed, but only in the orientation it was generated in. Ask
+                # the same question of every answer-preserving rewrite of it: a solution
+                # that leans on one orientation breaks here and nowhere else.
+                failure, tried, skipped = symmetry.adversarial(
+                    problem, text,
+                    lambda variant, name: judge_one(
+                        problem, solution_cmd, variant, time_limit_ms,
+                        "adv-%s-%d-%s" % (shape.name, seed, name), wrap=wrap))
+                result.adversarial_tried += tried
+                result.adversarial_skipped.extend(skipped)
+                if failure is not None:
+                    outcome = failure["outcome"]
+                    changed = Attempt(shape.name, seed, attempt.size, "fail",
+                                      input_text=failure["text"])
+                    changed.kind = outcome.get("kind", "")
+                    changed.expected = outcome.get("expected", "")
+                    changed.got = outcome.get("got", "")
+                    changed.note = ("it only holds in the orientation it was generated "
+                                    "in: %s broke it%s"
+                                    % (failure["name"],
+                                       (": " + outcome.get("reason", ""))
+                                       if outcome.get("reason") else ""))
+                    result.attempts.append(changed)
+                    if on_attempt:
+                        on_attempt(changed)
+                    result.failure = changed
+                    return result
             if attempt.status == "fail":
                 result.failure = attempt
                 return result
