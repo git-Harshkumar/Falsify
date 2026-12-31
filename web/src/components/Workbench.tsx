@@ -59,6 +59,39 @@ function Sample({ index, input, output }: { index: number; input: string; output
   );
 }
 
+type Draft = { code: string; language: "cpp" | "python" };
+
+// One editor per problem, kept for the tab. Looking at another problem and coming back
+// must not lose what was typed, and switching must never carry one problem's code into
+// another's submission panel.
+const DRAFTS = "counterexample.drafts.v1";
+
+function readDrafts(): Record<string, Draft> {
+  try {
+    const raw = sessionStorage.getItem(DRAFTS);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function readDraft(id: string): Draft | null {
+  const found = readDrafts()[id];
+  return found && typeof found.code === "string" ? found : null;
+}
+
+function writeDraft(id: string, draft: Draft) {
+  if (!id) return;
+  try {
+    const all = readDrafts();
+    all[id] = draft;
+    sessionStorage.setItem(DRAFTS, JSON.stringify(all));
+  } catch {
+    // a full or blocked session store must never stop the editor working
+  }
+}
+
 export default function Workbench({ health }: { health: Health | null }) {
   const [problems, setProblems] = useState<Problem[]>([]);
   const [problemId, setProblemId] = useState<string>(params().get("problem") ?? "");
@@ -79,6 +112,9 @@ export default function Workbench({ health }: { health: Health | null }) {
   // what the editor last received from a bundled example, so switching to a
   // problem that has none can clear it instead of showing another problem's code
   const exampleCode = useRef("");
+  // the problem whose draft has been applied to the editor; until it matches problemId,
+  // edits are not saved, so a switch cannot write one problem's code onto another
+  const draftFor = useRef<string | null>(null);
 
   const { run, start, reset, restore, running, starting, elapsed } = useRunner();
   const problem = problems.find((p) => p.id === problemId) ?? null;
@@ -113,17 +149,29 @@ export default function Workbench({ health }: { health: Health | null }) {
       .then((list) => {
         if (!alive) return;
         setExamples(list);
+        const draft = readDraft(problemId);
+        if (draft) {
+          // this problem's own code, exactly as it was left
+          exampleCode.current = "";
+          setCode(draft.code);
+          setLanguage(draft.language);
+          draftFor.current = problemId;
+          return;
+        }
+        // only a link that names an example loads one; otherwise a problem with no draft
+        // starts empty, with the placeholder comments and nothing else
         const want = params().get("example");
         const pick =
-          (want && list.find((e) => e.label.toLowerCase().includes(want.toLowerCase()))) || list[0];
+          want && list.find((e) => e.label.toLowerCase().includes(want.toLowerCase()));
         if (pick) {
           exampleCode.current = pick.code;
           setCode(pick.code);
           setLanguage(pick.language === "python" ? "python" : "cpp");
         } else {
-          setCode((current) => (current === exampleCode.current ? "" : current));
+          setCode("");
           exampleCode.current = "";
         }
+        draftFor.current = problemId;
       })
       .catch(() => alive && setExamples([]));
     return () => {
@@ -189,7 +237,17 @@ export default function Workbench({ health }: { health: Health | null }) {
     }
   }, [code, problemId, health, startRun]);
 
+  // every edit belongs to the problem on screen, and only once that problem's own draft
+  // has been applied: that is what keeps a switch from copying code across
+  useEffect(() => {
+    if (!problemId || draftFor.current !== problemId) return;
+    writeDraft(problemId, { code, language });
+  }, [problemId, code, language]);
+
   const pickProblem = (id: string) => {
+    if (problemId && draftFor.current === problemId) {
+      writeDraft(problemId, { code, language });
+    }
     setComposing(false);
     setProblemId(id);
     reset();
@@ -212,6 +270,8 @@ export default function Workbench({ health }: { health: Health | null }) {
     // not with whatever was in it for the previous problem.
     exampleCode.current = "";
     setCode("");
+    setLanguage("cpp");
+    draftFor.current = created.id;
     reloadProblems()
       .then(() => {
         setProblemId(created.id);
@@ -379,6 +439,8 @@ export default function Workbench({ health }: { health: Health | null }) {
                       setProblemId(h.problemId);
                       setCode(h.code);
                       setLanguage(h.language);
+                      draftFor.current = h.problemId;
+                      writeDraft(h.problemId, { code: h.code, language: h.language });
                     }}
                   >
                     <span className={`dot ${h.verdict === "pass" ? "ok" : "bad"}`} />
