@@ -80,6 +80,11 @@ STOP_HEAD = re.compile(r"(?im)^[ \t]*(?:follow[ -]?up|note|notes|hints?|tags?|"
                        r"submissions|example|sample|input|output)\b")
 LABEL = re.compile(r"(?i)(?<![\w])(input|output|explanation)\s*:")
 LABEL_ALONE = re.compile(r"(?im)^[ \t]*(input|output|explanation)[ \t]*:?[ \t]*$")
+# Every label, whether its value is on the same line or on the next one, and whether or
+# not a blank line sits between them. LeetCode's copy has a blank line after every label,
+# and mixing the two label styles in one example - "Input: ..." inline, "Explanation:"
+# alone - used to hide the inline ones completely.
+LABEL_ANY = re.compile(r"(?im)^[ \t]*(input|output|explanation)[ \t]*(?::|$)")
 ASSIGNMENT = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$", re.S)
 
 
@@ -178,7 +183,7 @@ def _example_blocks(text):
 def _sample(block, index):
     """(Sample, layout lines) for one example block."""
     where = "example %d" % index
-    labelled = list(LABEL_ALONE.finditer(block)) or list(LABEL.finditer(block))
+    labelled = list(LABEL_ANY.finditer(block))
     if labelled:
         parts = {}
         for position, hit in enumerate(labelled):
@@ -192,6 +197,9 @@ def _sample(block, index):
         raw_input = parts.get("input", "")
         raw_output = parts.get("output", "")
         explanation = parts.get("explanation", "")
+        if not raw_input and not raw_output:
+            raise PasteError("%s has no Input: and no Output: label at all. Every example "
+                             "needs both, each followed by its value." % where)
         if not raw_input:
             raise PasteError("%s has an Output: but no Input:. Every example needs both."
                              % where)

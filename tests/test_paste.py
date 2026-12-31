@@ -267,5 +267,75 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(calls, [], "no model call for a paste that cannot be read")
 
 
+PLUS_ONE = """66. Plus One
+
+You are given a large integer represented as an integer array digits, where each digits[i]
+is the ith digit of the integer. The digits are ordered from most significant to least
+significant in left-to-right order. The large integer does not contain any leading 0's.
+
+Increment the large integer by one and return the resulting array of digits.
+
+Example 1:
+
+Input: digits = [1,2,3]
+
+Output: [1,2,4]
+
+Explanation:
+
+The array represents the integer 123. Incrementing by one gives 123 + 1 = 124. The last digit is less than 9, so it only changes.
+
+Example 2:
+
+Input: digits = [4,3,2,1]
+
+Output: [4,3,2,2]
+
+Example 3:
+
+Input: digits = [9]
+
+Output: [1,0]
+
+Constraints:
+
+- 1 <= digits.length <= 100
+- 0 <= digits[i] <= 9
+- digits does not contain any leading zeros.
+"""
+
+
+class BlankLineTest(unittest.TestCase):
+    """LeetCode's copy puts a blank line after every label, including between Input and
+    Output. That used to separate the two, and every real paste was refused."""
+
+    def test_his_exact_paste_reads_three_examples(self):
+        parsed = parse(PLUS_ONE)
+        self.assertEqual(len(parsed.samples), 3)
+        self.assertEqual([(s.input.strip(), s.output.strip()) for s in parsed.samples],
+                         [("3\n1 2 3", "1 2 4"), ("4\n4 3 2 1", "4 3 2 2"),
+                          ("1\n9", "1 0")])
+        self.assertEqual(parsed.constraints[0], "- 1 <= digits.length <= 100")
+        self.assertIn("line 1: 3 = the number of element(s) of digits", parsed.layout[0])
+
+    def test_the_same_paste_without_the_blank_lines_reads_the_same(self):
+        squashed = "\n".join(line for line in PLUS_ONE.split("\n") if line.strip())
+        parsed = parse(squashed)
+        self.assertEqual(len(parsed.samples), 3)
+        self.assertEqual(parsed.samples[0].output.strip(), "1 2 4")
+
+    def test_an_example_with_no_input_is_refused_for_that_reason(self):
+        broken = ("Example 1:\n\nInput: digits = [1,2,3]\n\nOutput: [1,2,4]\n\n"
+                  "Example 2:\n\nOutput: [9]\n")
+        with self.assertRaises(PasteError) as caught:
+            parse(broken)
+        self.assertIn("has an Output: but no Input:", str(caught.exception))
+
+    def test_an_example_with_no_labels_says_so_instead_of_blaming_a_missing_input(self):
+        with self.assertRaises(PasteError) as caught:
+            parse("Example 1:\n\n1 2 3\n")
+        self.assertIn("no \"Input:\" or \"Output:\" label", str(caught.exception))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
