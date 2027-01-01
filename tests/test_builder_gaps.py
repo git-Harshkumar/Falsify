@@ -287,15 +287,14 @@ class MultiCaseLayoutTest(unittest.TestCase):
             valid, why = problem.validate(text)
             self.assertTrue(valid, "%s: %s" % (label, why))
 
-    def test_a_generated_reply_cannot_declare_cases_yet(self):
-        # The builders can write a multi-case layout; the wrapper that fills a pasted
-        # method's parameters cannot bind one, so the contract refuses it by name rather
-        # than keeping a suite it cannot run a `class Solution` against.
+    def test_a_generated_reply_may_declare_cases(self):
+        # The wrapper binds a multi-case layout now, so a reply that declares one is kept:
+        # refusing it would refuse a suite this tool can run a `class Solution` against.
         meta = {"name": "multi", "limits": {"t": {"min": 1, "max": 10},
                                            "n": {"min": 1, "max": 10}},
                 "format": {"cases": {"t_token": 0, "n_token": 0, "list_start": 1}}}
         text = json.dumps({"meta": meta, "gen_py": "print(1)\n",
                            "validator_py": "print(1)\n", "brute_py": "print(1)\n"})
-        with self.assertRaises(contract.AssetError) as caught:
-            contract.parse_reply(text)
-        self.assertIn("multi-case", str(caught.exception))
+        kept = contract.parse_reply(text)
+        self.assertEqual(kept["meta"]["format"]["cases"],
+                         {"t_token": 0, "n_token": 0, "list_start": 1})

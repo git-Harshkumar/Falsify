@@ -118,14 +118,26 @@ def _format_check(problem, spec):
             "all. Sample 1 is %s. Declare one of: %s"
             % (inputformat.shape_text(spec.samples[0]["input"]),
                " / ".join(inputformat.EXAMPLES)))
+    if getattr(problem, "multi_test", False) and "cases" in fmt:
+        # The multi-case layout says where each case begins and ends, so the samples can be
+        # walked the same way the wrapper walks an input at run time.
+        for index, sample in enumerate(spec.samples, 1):
+            ok, why = inputformat.consumes(fmt, sample["input"])
+            if not ok:
+                return False, ("sample %d (%s) is %s: %s. The declared format reads %s."
+                               % (index, sample["where"],
+                                  inputformat.shape_text(sample["input"]), why,
+                                  inputformat.describe(fmt)))
+        return True, inputformat.describe(fmt)
     if getattr(problem, "multi_test", False):
-        # One input file holds several cases, so no single method call maps onto it (the
-        # wrapper refuses it by name). The format is still required, and all the harness
-        # reads from it here is which token labels the run.
+        # One input file holds several cases, and the format does not say where one case
+        # ends and the next begins, so no method call maps onto it. The format is still
+        # required, and all the harness reads from it here is which token labels the run.
         if "count_token" not in fmt:
             return False, ("this problem's input holds several test cases in one file "
-                           "(multi_test), so a method cannot be bound to it; `format` still "
-                           "has to say which token is the test-case count. Add `count_token`.")
+                           "(multi_test), so a method can only be bound case by case: add "
+                           "`format.cases` = {t_token, n_token, list_start} so the wrapper "
+                           "can read each case, or `count_token` if the input is one case.")
         for index, sample in enumerate(spec.samples, 1):
             tokens = sample["input"].split()
             position = fmt["count_token"]

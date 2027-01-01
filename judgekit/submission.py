@@ -24,6 +24,11 @@ Everything else is either wrapped or refused. It refuses, by name, whenever the
 signature cannot be matched to the declared input: a wrapper that reads the
 input wrong would accuse a correct solution, which is the one failure this tool
 exists to prevent. A refusal is a message, never a traceback.
+
+A multi-case input - `t` cases, then for each case its own size and its values -
+is bound one case at a time: the wrapper calls the method once per case with that
+case's values (and its size, when the method asks for one) and prints one answer
+per line, which is the order the problem's own oracle prints.
 """
 
 from __future__ import annotations
@@ -73,7 +78,8 @@ class Plan:
 # ------------------------------------------------------------- the input shape
 NO_FORMAT = ("meta.json declares no `format`, so nothing says how the tokens of an input "
              "map onto the method's parameters. Add `format` (count_token, list_start, "
-             "scalar_tokens, or a matrix) to meta.json, or give the solution a main().")
+             "scalar_tokens, a matrix, or a `cases` layout for a multi-case input) to "
+             "meta.json, or give the solution a main().")
 
 
 @dataclass(frozen=True)
@@ -85,6 +91,7 @@ class InputShape:
     scalar_tokens: tuple = ()
     matrix: object = None          # (rows_token, cols_token, cols, start) or None
     list2: object = None           # (count_token, start) for a second container, or None
+    cases: object = None           # (t_token, n_token, list_start) for a multi-case input
     rest: bool = False             # the matrix rows run to the end of the input
     derived: str = ""              # where the layout came from, when not meta.json
 
@@ -94,11 +101,15 @@ class InputShape:
             raise SubmissionRefused(
                 "this file has no main(), so a wrapper is needed, but there is no problem to "
                 "build one from: the wrapper reads stdin the way meta.json's `format` declares.")
-        if getattr(problem, "multi_test", False):
+        if getattr(problem, "multi_test", False) and not (
+                isinstance(getattr(problem, "format", None), dict)
+                and "cases" in problem.format):
             raise SubmissionRefused(
                 "this problem's input holds several test cases in one file (multi_test), and "
-                "one call to a method does not map onto that. Add a main() that loops over the "
-                "cases, or submit a .py script that reads the whole input.")
+                "meta.json's `format` does not say where one case ends and the next begins. "
+                "Declare `format.cases` = {t_token, n_token, list_start} so the wrapper can "
+                "read the cases and call the method once per case, or submit a .py script "
+                "that reads the whole input.")
         fmt = getattr(problem, "format", None) or {}
         if not fmt:
             raise SubmissionRefused(NO_FORMAT)
@@ -119,9 +130,12 @@ class InputShape:
         second = fmt.get("list")
         if second is not None:
             second = (second["count_token"], second["start"])
+        cases = fmt.get("cases")
+        if cases is not None:
+            cases = (cases["t_token"], cases["n_token"], cases["list_start"])
         return cls(count_token=fmt.get("count_token"), list_start=fmt.get("list_start"),
                    scalar_tokens=tuple(fmt.get("scalar_tokens") or ()), matrix=matrix,
-                   list2=second, rest=rest, derived=derived)
+                   list2=second, cases=cases, rest=rest, derived=derived)
 
     # -- description -------------------------------------------------------
     @property
@@ -130,7 +144,7 @@ class InputShape:
 
     @property
     def has_container(self):
-        return self.matrix is not None or self.has_list
+        return self.matrix is not None or self.has_list or self.cases is not None
 
     def minimum_tokens(self):
         """The fewest tokens an input can have and still fill every declared slot."""
@@ -150,6 +164,10 @@ class InputShape:
                     top = max(top, index + 1)
             if self.rest:
                 top = max(top, start + (cols or 1))
+        if self.cases is not None:
+            # the number of cases, then one case: its size token (a case may hold no values)
+            t_token, n_token, _list_start = self.cases
+            top = max(top, t_token + 1, t_token + 1 + n_token + 1)
         return top
 
 
@@ -634,6 +652,22 @@ def _cpp_wrapper(source, method, params, mapping, return_info, shape, digest, ba
             lines.append("        return 3;")
             lines.append("    }")
 
+    if shape.cases is not None:
+        # A multi-case input: read every case first, then call the method once per case and
+        # print its answer on its own line, which is what the problem's oracle prints.
+        list_param = next(p for p in params if p.kind == "list")
+        lines.extend(_cpp_cases_read(shape, list_param))
+        lines.append("    Solution solution;")
+        lines.append("    for (size_t c_cases = 0; c_cases < cases_cases.size(); ++c_cases) {")
+        lines.append("        auto answer = solution.%s(%s);"
+                     % (method, ", ".join(_cpp_case_arg(p, i)
+                                           for i, p in enumerate(params))))
+        lines.extend("    " + line for line in _cpp_print(return_info, words))
+        lines.append("    }")
+        lines.append("    return 0;")
+        lines.append("}")
+        return "\n".join(lines) + "\n"
+
     for index, (param, slot) in enumerate(zip(params, mapping)):
         lines.extend(_cpp_declare(param, slot, shape, index))
     lines.append("    Solution solution;")
@@ -742,6 +776,84 @@ def _cpp_declare(param, slot, shape, index=0):
         lines.append("            row.push_back(cell);")
     lines.extend(["        }", "        %s.push_back(row);" % name, "    }"])
     return lines
+
+
+def _cpp_cases_read(shape, list_param):
+    """Read a multi-case input: t, then for each case its own size and its values.
+
+    Every case is kept, because the method is called once per case: the rows in
+    `cases_cases` are its values, and `sizes_cases` keeps each case's own size for a
+    signature that asks for it. The checks mirror what inputformat.consumes does, so an
+    input this wrapper cannot read whole is refused with the token arithmetic instead of
+    being read wrongly and used to accuse a correct solution.
+    """
+    t_token, n_token, list_start = shape.cases
+    elem = list_param.elem
+    elem_type = "std::string" if elem == "string" else elem
+    lines = [
+        "    long long t_cases = std::stoll(tok[%d]);" % t_token,
+        "    if (t_cases < 1) {",
+        '        std::cerr << "wrapper: the number of cases is " << t_cases',
+        '                  << ", and it must be at least 1\\n";',
+        "        return 3;",
+        "    }",
+        "    std::vector<long long> sizes_cases;",
+        "    std::vector<std::vector<%s>> cases_cases;" % elem_type,
+        "    long long pos_cases = %d;" % (t_token + 1),
+        "    for (long long c_cases = 0; c_cases < t_cases; ++c_cases) {",
+        "        long long at_cases = pos_cases + %d;" % n_token,
+        "        if (at_cases >= (long long)tok.size()) {",
+        '            std::cerr << "wrapper: case " << (c_cases + 1) << " of " << t_cases',
+        '                      << " has no size token at token " << at_cases << "\\n";',
+        "            return 3;",
+        "        }",
+        "        long long size_cases = std::stoll(tok[at_cases]);",
+        "        long long first_cases = pos_cases + %d;" % list_start,
+        "        if (size_cases < 0 || first_cases + size_cases > (long long)tok.size()) {",
+        '            std::cerr << "wrapper: case " << (c_cases + 1) << " says " << size_cases',
+        '                      << " value(s) from token " << first_cases',
+        '                      << ", and the input has " << tok.size() << "\\n";',
+        "            return 3;",
+        "        }",
+        "        std::vector<%s> row_cases;" % elem_type,
+        "        row_cases.reserve((size_t)size_cases);",
+        "        for (long long i = 0; i < size_cases; ++i) {",
+    ]
+    cell = "tok[first_cases + i]"
+    if elem in ("int", "long long"):
+        lines.append("            row_cases.push_back(static_cast<%s>(std::stoll(%s)));"
+                     % (elem_type, cell))
+    elif elem == "double":
+        lines.append("            row_cases.push_back(std::stod(%s));" % cell)
+    elif elem == "bool":
+        lines.append('            row_cases.push_back(%s == "1" || %s == "true" || '
+                     '%s == "True");' % (cell, cell, cell))
+    else:
+        lines.append("            row_cases.push_back(%s);" % cell)
+    lines.extend([
+        "        }",
+        "        sizes_cases.push_back(size_cases);",
+        "        cases_cases.push_back(row_cases);",
+        "        pos_cases = first_cases + size_cases;",
+        "    }",
+        "    if (pos_cases != (long long)tok.size()) {",
+        '        std::cerr << "wrapper: " << ((long long)tok.size() - pos_cases)',
+        '                  << " token(s) after the last of the " << t_cases << " case(s)\\n";',
+        "        return 3;",
+        "    }",
+    ])
+    return lines
+
+
+def _cpp_case_arg(param, index=0):
+    """The argument for one call, when the input is read one case at a time."""
+    if param.kind == "list":
+        return "cases_cases[c_cases]"
+    if param.elem == "string":
+        return "std::to_string(sizes_cases[c_cases])"
+    if param.elem == "bool":
+        return "sizes_cases[c_cases] != 0"
+    return "static_cast<%s>(sizes_cases[c_cases])" % param.decl
 
 
 def _cpp_print(return_info, words=("true", "false")):
@@ -1013,6 +1125,27 @@ def _python_wrapper(source, entry_name, is_method, params, mapping, shape, diges
             lines.append("        _sys.stderr.write('wrapper: the count says %d values but "
                          "the input has %d tokens\\n' % (n_tokens, len(tok)))")
             lines.append("        return 3")
+    if shape.cases is not None:
+        # One case at a time, like the C++ wrapper: read them all, call the method once per
+        # case, print one answer per line.
+        list_param = next(p for p in params if p.kind == "list")
+        lines.extend(_python_cases_read(shape, list_param))
+        lines.append("    module = _load()")
+        if is_method:
+            class_name, method = entry_name.split(".")
+            lines.append("    solution = module.%s()" % class_name)
+            target = "solution.%s" % method
+        else:
+            target = "module.%s" % entry_name
+        args = ", ".join("_cases[_case]" if p.kind == "list" else "_sizes[_case]"
+                         for p in params)
+        lines.append("    for _case in range(len(_cases)):")
+        lines.append("        answer = %s(%s)" % (target, args))
+        lines.append("        _sys.stdout.write(_emit(answer) + '\\n')")
+        lines.append("    return 0")
+        lines.extend(["", "", "_sys.exit(main())"])
+        return "\n".join(lines) + "\n"
+
     for param, slot in zip(params, mapping):
         lines.extend(_python_declare(param, slot, shape))
     lines.append("    module = _load()")
@@ -1027,6 +1160,55 @@ def _python_wrapper(source, entry_name, is_method, params, mapping, shape, diges
     lines.append("    return 0")
     lines.extend(["", "", "_sys.exit(main())"])
     return "\n".join(lines) + "\n"
+
+
+def _python_cases_read(shape, list_param):
+    """Read a multi-case input: t, then for each case its own size and its values."""
+    t_token, n_token, list_start = shape.cases
+    elem = list_param.elem
+    lines = [
+        "    _t = int(tok[" + str(t_token) + "])",
+        "    if _t < 1:",
+        "        _sys.stderr.write('wrapper: the number of cases is %d, and it must be at "
+        "least 1\\n' % _t)",
+        "        return 3",
+        "    _sizes = []",
+        "    _cases = []",
+        "    _pos = " + str(t_token + 1),
+        "    for _case in range(_t):",
+        "        _at = _pos + " + str(n_token),
+        "        if _at >= len(tok):",
+        "            _sys.stderr.write('wrapper: case %d of %d has no size token at token "
+        "%d\\n' % (_case + 1, _t, _at))",
+        "            return 3",
+        "        _size = int(tok[_at])",
+        "        _first = _pos + " + str(list_start),
+        "        if _size < 0 or _first + _size > len(tok):",
+        "            _sys.stderr.write('wrapper: case %d says %d value(s) from token %d, and "
+        "the input has %d\\n' % (_case + 1, _size, _first, len(tok)))",
+        "            return 3",
+        "        _sizes.append(_size)",
+    ]
+    values = "tok[_first:_first + _size]"
+    if elem == "int":
+        lines.append("        _cases.append([int(t) for t in %s])" % values)
+    elif elem == "double":
+        lines.append("        _cases.append([float(t) for t in %s])" % values)
+    elif elem == "bool":
+        lines.append("        _cases.append([t in ('1', 'true', 'True') for t in %s])"
+                     % values)
+    elif elem == "string":
+        lines.append("        _cases.append(list(%s))" % values)
+    else:
+        lines.append("        _cases.append(_auto(%s))" % values)
+    lines.extend([
+        "        _pos = _first + _size",
+        "    if _pos != len(tok):",
+        "        _sys.stderr.write('wrapper: %d token(s) after the last of the %d case(s)\\n'",
+        "                         % (len(tok) - _pos, _t))",
+        "        return 3",
+    ])
+    return lines
 
 
 def _python_declare(param, slot, shape):
@@ -1172,7 +1354,9 @@ def _map_params(params, shape, python=False):
     """Pair every parameter with a slot in the input, or refuse by name.
 
     Each mapping entry is ("scalar", index, None) | ("list", start, count) |
-    ("matrix", start, None), in the same order as `params`.
+    ("matrix", start, None), in the same order as `params`. A multi-case input has one
+    entry per parameter as well: the case's values for the container, and the case's own
+    size for a scalar, both read once per case.
     """
     assumption = ""
     unannotated = [p for p in params if p.kind == "auto"]
@@ -1188,24 +1372,32 @@ def _map_params(params, shape, python=False):
                 param.kind = "scalar"
         container = next((p for p in params if p.kind in ("list", "matrix")), None)
         names = ", ".join("`%s`" % p.name for p in unannotated)
+        described = ("each case's values" if shape.cases is not None else
+                     ("matrix" if container is not None and container.kind == "matrix"
+                      else "list"))
         if container is None:
             assumption = ("no type annotation on %s, so every parameter is read as a scalar in "
                           "input order; annotate them (int, str, List[int]) to remove the "
                           "guess" % names)
         elif len(params) == 1:
-            assumption = ("no type annotation on `%s`, so it is read as the %s the input "
-                          "format declares; annotate it (List[int], List[str]) to remove the "
-                          "guess" % (container.name,
-                                     "matrix" if container.kind == "matrix" else "list"))
+            assumption = ("no type annotation on `%s`, so it is read as %s; annotate it "
+                          "(List[int], List[str]) to remove the guess"
+                          % (container.name,
+                             described if shape.cases is not None
+                             else "the %s the input format declares" % described))
         else:
-            assumption = ("no type annotation on %s, so `%s` is read as the %s and the rest as "
+            assumption = ("no type annotation on %s, so `%s` is read as %s and the rest as "
                           "scalars in input order; annotate them to remove the guess"
                           % (names, container.name,
-                             "matrix" if container.kind == "matrix" else "list"))
+                             described if shape.cases is not None
+                             else "the %s the input format declares" % described))
 
     lists = [p for p in params if p.kind == "list"]
     matrices = [p for p in params if p.kind == "matrix"]
     scalars = [p for p in params if p.kind == "scalar"]
+
+    if shape.cases is not None:
+        return _map_cases(params, shape, lists, matrices, scalars), assumption
 
     if len(lists) > 1:
         raise SubmissionRefused(
@@ -1272,8 +1464,47 @@ def _map_params(params, shape, python=False):
     return ordered, assumption
 
 
+def _map_cases(params, shape, lists, matrices, scalars):
+    """Pair the parameters with one case of a multi-case input, or refuse by name.
+
+    A `cases` layout is read one case at a time, so every parameter is filled from the
+    case in hand: the container from that case's values, and a scalar from that case's own
+    size. Anything else - a nested vector, two containers, two scalars - has no per-case
+    reading, and is refused by name rather than filled with something that is not a case.
+    """
+    if matrices:
+        raise SubmissionRefused(
+            "parameter `%s` is a vector<vector<...>> but meta.json's `format` describes a "
+            "multi-case input, and a case is one flat list of values. Take vector<int>, or "
+            "give the solution a main()." % matrices[0].name)
+    if not lists:
+        raise SubmissionRefused(
+            "meta.json's `format` describes a multi-case input (t cases, each with its own "
+            "size and values) and the method takes no list, so there is nothing to fill from "
+            "a case. Give the solution a main().")
+    if len(lists) > 1:
+        raise SubmissionRefused(
+            "the method takes %d list parameters (%s) and a case holds one list of values. "
+            "Give the solution a main()."
+            % (len(lists), ", ".join(p.name or "?" for p in lists)))
+    if len(scalars) > 1:
+        raise SubmissionRefused(
+            "the method takes %d scalar parameters (%s) and a multi-case input gives one "
+            "number per case, the case's own size. Give the solution a main()."
+            % (len(scalars), ", ".join(p.name or "?" for p in scalars)))
+    mapping = []
+    for param in params:
+        if param.kind == "list":
+            mapping.append(("list", shape.cases[2], "the case's size"))
+        else:
+            mapping.append(("scalar", shape.cases[1], None))
+    return mapping
+
+
 def _describe(shape, params, mapping):
     """One line, in token order: which token feeds which parameter."""
+    if shape.cases is not None:
+        return _describe_cases(shape, params, mapping)
     slots = []
     counted_by_matrix = shape.matrix is not None and shape.count_token == shape.matrix[0]
     if shape.count_token is not None and not counted_by_matrix:
@@ -1300,6 +1531,20 @@ def _describe(shape, params, mapping):
                               "token %d = the row count, %d value(s) per row from token %d "
                               "-> %s" % (rows_token, cols, start, name)))
     return ", ".join(text for _, text in sorted(slots))
+
+
+def _describe_cases(shape, params, mapping):
+    """The same line for a multi-case input, where every offset is from a case's start."""
+    t_token, n_token, list_start = shape.cases
+    parts = ["token %d = the number of cases" % t_token]
+    for index, (param, (kind, _first, _extra)) in enumerate(zip(params, mapping)):
+        name = _local_name(param, index)
+        if kind == "scalar":
+            parts.append("each case's size (offset %d) -> %s" % (n_token, name))
+        else:
+            parts.append("that case's values from offset %d -> %s" % (list_start, name))
+    parts.append("one call per case, one answer per line")
+    return "; ".join(parts)
 
 
 # ------------------------------------------------------------------ writing it

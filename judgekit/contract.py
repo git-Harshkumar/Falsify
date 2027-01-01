@@ -131,6 +131,8 @@ def build_prompt(spec, feedback=None):
         '  a matrix AND a list, one of each           {"scalar_tokens": [0], '
         '"matrix": {"rows_token": 1, "cols": 2, "start": 2}, '
         '"list": {"count_token": 8, "start": 9}}',
+        '  t cases, each with its size and values     {"cases": {"t_token": 0, '
+        '"n_token": 0, "list_start": 1}}',
         "",
         "The layout with only `scalar_tokens` is the shape for a method that takes plain "
         "values - two strings, one "
@@ -148,6 +150,14 @@ def build_prompt(spec, feedback=None):
         "`4 3 1 2 2 3 3 4 4 10 20 30 40` reads as token 0 = n, token 1 = m, m rows of 2 from "
         "token 2, token 8 = the profit count, and that many values from token 9. There are "
         "two containers at most: two lists, or three containers, still need a main().",
+        "",
+        "`cases` is for an input that holds several test cases: t, then for each case its own "
+        "size and that many values. `n_token` and `list_start` are offsets from the start of "
+        "a case, because where a case begins depends on the sizes of the cases before it. "
+        "The wrapper calls the method once per case - with that case's values, and its size "
+        "when the method asks for one - and prints one answer per line, so brute.py must "
+        "print one answer per line too. A `cases` layout is the whole input, so it is not "
+        "declared together with any other layout.",
         "",
         "Omit a key the shape does not have. Writing -1 for `count_token`, `rows_token` or "
         "`cols_token` is read as \"this does not apply\" and accepted, but leaving the key "
@@ -374,14 +384,4 @@ def _check_meta(meta):
         out["format"] = inputformat.validate(meta["format"])
     except inputformat.FormatError as exc:
         raise AssetError("meta.format cannot be used: %s" % exc)
-    if "cases" in out["format"]:
-        # The builders can write a multi-case layout and the validator can check it, but the
-        # wrapper that fills a pasted method's parameters does not bind one yet. A suite this
-        # tool cannot bind a `class Solution` to is refused by name, not kept and discovered
-        # later when someone pastes one.
-        raise AssetError(
-            "meta.format declares a multi-case layout (`cases`). This tool can build and "
-            "check one, but it cannot yet fill a pasted method's parameters from it, so a "
-            "`class Solution` submission for this problem would be refused. Declare a "
-            "single-container layout instead.")
     return out

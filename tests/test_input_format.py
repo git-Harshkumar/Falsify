@@ -88,7 +88,8 @@ class ValidateTest(unittest.TestCase):
                        {"count_token": 0, "scalar_tokens": [1], "list_start": 2},
                        {"matrix": {"rows_token": 0, "cols_token": 1, "start": 2}},
                        {"matrix": {"rows_token": 0, "cols": 2, "start": 1}},
-                       {"matrix": {"rest": True, "cols": 2, "start": 1}}):
+                       {"matrix": {"rest": True, "cols": 2, "start": 1}},
+                       {"cases": {"t_token": 0, "n_token": 0, "list_start": 1}}):
             with self.subTest(layout=layout):
                 self.assertEqual(inputformat.validate(layout)["matrix"]
                                  if "matrix" in layout else None,
@@ -495,6 +496,172 @@ public:
             done = subprocess.run([str(exe)], input="4 3 1 2 2 3 3 4 4 10 20 30 40\n",
                                   capture_output=True, text=True)
             self.assertEqual((done.returncode, done.stdout.strip()), (0, "100"), done.stderr)
+
+
+# ------------------------------------------------------- several cases per input
+CASES_FORMAT = {"cases": {"t_token": 0, "n_token": 0, "list_start": 1}}
+CASES_SOURCE_CPP = """class Solution {
+public:
+    int distinctCounts(int n, vector<int>& a) {
+        set<int> s(a.begin(), a.end());
+        return (int)s.size();
+    }
+};
+"""
+CASES_SOURCE_PY = """from typing import List
+
+
+class Solution:
+    def distinctCounts(self, n: int, values: List[int]) -> int:
+        return len(set(values))
+"""
+
+
+class MultiCaseWrapperTest(unittest.TestCase):
+    """An input that holds several test cases, which used to be refused by name.
+
+    count_distinct is the shape: t, then for each case its own size and its values, with
+    one answer per case. One method call cannot read that, so the wrapper reads every case
+    and calls the method once per case - and says so in the report, because a wrapper that
+    passed all the values at once would accuse a correct solution.
+    """
+
+    def setUp(self):
+        self.work = Path(tempfile.mkdtemp(prefix="judge-multi-case-"))
+        self.addCleanup(shutil.rmtree, str(self.work), True)
+        self.problem = fake_problem(self.work, CASES_FORMAT, multi_test=True)
+
+    def source(self, name, text):
+        path = self.work / name
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    @unittest.skipUnless(shutil.which("g++"), "no C++ compiler on PATH")
+    def test_the_cpp_wrapper_calls_the_method_once_per_case(self):
+        plan = analyse(self.source("solution.cpp", CASES_SOURCE_CPP), self.problem)
+        self.assertIn("the number of cases", plan.reads)
+        self.assertIn("one call per case, one answer per line", plan.reads)
+        exe = self.work / "solution"
+        build = subprocess.run(["g++", "-O2", "-std=c++17", "-o", str(exe),
+                                plan.wrapper_path], capture_output=True, text=True)
+        self.assertEqual(build.returncode, 0, build.stderr[:800])
+        done = subprocess.run([str(exe)], input="2 5 1 2 3 4 5 3 5 5 5",
+                              capture_output=True, text=True)
+        self.assertEqual((done.returncode, done.stdout.split()), (0, ["5", "1"]),
+                         done.stderr)
+
+    @unittest.skipUnless(shutil.which("g++"), "no C++ compiler on PATH")
+    def test_the_cpp_wrapper_refuses_an_input_it_cannot_read_whole(self):
+        plan = analyse(self.source("solution.cpp", CASES_SOURCE_CPP), self.problem)
+        exe = self.work / "solution"
+        build = subprocess.run(["g++", "-O2", "-std=c++17", "-o", str(exe),
+                                plan.wrapper_path], capture_output=True, text=True)
+        self.assertEqual(build.returncode, 0, build.stderr[:800])
+        for text, reason in (("2 5 1 2 3 4 5", "case 2"),
+                             ("1 2 1 2 9 9", "after the last")):
+            done = subprocess.run([str(exe)], input=text, capture_output=True, text=True)
+            self.assertEqual(done.returncode, 3, done.stdout)
+            self.assertIn(reason, done.stderr)
+
+    def test_the_python_wrapper_calls_the_method_once_per_case(self):
+        plan = analyse(self.source("solution.py", CASES_SOURCE_PY), self.problem)
+        self.assertEqual(plan.entry, "Solution.distinctCounts")
+        done = subprocess.run([sys.executable, plan.wrapper_path],
+                              input="2 5 1 2 3 4 5 3 5 5 5", capture_output=True,
+                              text=True)
+        self.assertEqual((done.returncode, done.stdout.split()), (0, ["5", "1"]),
+                         done.stderr)
+        done = subprocess.run([sys.executable, plan.wrapper_path], input="1 2 1 2 9 9",
+                              capture_output=True, text=True)
+        self.assertEqual(done.returncode, 3)
+        self.assertIn("after the last", done.stderr)
+
+    def test_an_unannotated_parameter_is_read_as_each_case_s_values(self):
+        source = self.source("unannotated.py", CASES_SOURCE_PY
+                             .replace("values: List[int]", "values")
+                             .replace("from typing import List\n\n\n", ""))
+        plan = analyse(source, self.problem)
+        self.assertIn("each case's values", plan.assumption)
+        done = subprocess.run([sys.executable, plan.wrapper_path], input="2 3 1 1 2 2 9 9",
+                              capture_output=True, text=True)
+        self.assertEqual((done.returncode, done.stdout.split()), (0, ["2", "1"]),
+                         done.stderr)
+
+    def test_a_nested_vector_has_no_case_to_fill_it(self):
+        source = self.source("matrix.cpp", """class Solution {
+public:
+    int distinctCounts(vector<vector<int>> a) { return (int)a.size(); }
+};
+""")
+        with self.assertRaises(SubmissionRefused) as caught:
+            analyse(source, self.problem)
+        self.assertIn("multi-case input", caught.exception.message)
+        self.assertIn("vector<int>", caught.exception.message)
+
+    def test_two_scalars_have_no_per_case_reading(self):
+        source = self.source("two_scalars.py", """from typing import List
+
+
+class Solution:
+    def distinctCounts(self, n: int, k: int, values: List[int]) -> int:
+        return len(set(values))
+""")
+        with self.assertRaises(SubmissionRefused) as caught:
+            analyse(source, self.problem)
+        self.assertIn("one number per case", caught.exception.message)
+
+    def test_a_multi_test_problem_with_no_cases_layout_says_what_to_declare(self):
+        problem = fake_problem(self.work, {"count_token": 0, "list_start": 1},
+                               multi_test=True)
+        with self.assertRaises(SubmissionRefused) as caught:
+            analyse(self.source("solution.py", CASES_SOURCE_PY), problem)
+        self.assertIn("format.cases", caught.exception.message)
+
+
+class MultiCaseContractTest(unittest.TestCase):
+    """The gate is gone: the contract keeps a `cases` reply, and the prompt offers it."""
+
+    def test_a_reply_may_declare_a_multi_case_layout(self):
+        meta = dict(BASE_META, multi_test=True, format=CASES_FORMAT)
+        assets = contract.parse_reply(reply(meta))
+        self.assertEqual(assets["meta"]["format"]["cases"], CASES_FORMAT["cases"])
+
+    def test_the_prompt_offers_the_multi_case_layout(self):
+        prompt = contract.build_prompt(load_spec(ROOT / "specs" / "count_distinct"))
+        self.assertIn('"cases": {"t_token": 0, "n_token": 0, "list_start": 1}', prompt)
+        self.assertIn("one answer per line", prompt)
+
+    def test_the_self_check_walks_a_multi_case_sample(self):
+        work = Path(tempfile.mkdtemp(prefix="judge-multi-selfcheck-"))
+        self.addCleanup(shutil.rmtree, str(work), True)
+        target = work / "problem"
+        shutil.copytree(ROOT / "stubs" / "count_distinct" / "attempt1", target)
+        meta = json.loads((target / "meta.json").read_text(encoding="utf-8"))
+        meta["format"] = CASES_FORMAT
+        (target / "meta.json").write_text(json.dumps(meta, indent=2) + "\n",
+                                           encoding="utf-8")
+        spec = load_spec(ROOT / "specs" / "count_distinct")
+        report = selfcheck.run_checks(target, spec, work / "run")
+        check = next(c for c in report.checks
+                     if c.name == "meta.json's format binds every official sample")
+        self.assertTrue(check.ok, check.detail)
+        self.assertIn("number of cases", check.detail)
+
+    def test_a_multi_case_format_that_leaves_a_case_short_is_refused(self):
+        work = Path(tempfile.mkdtemp(prefix="judge-multi-selfcheck-"))
+        self.addCleanup(shutil.rmtree, str(work), True)
+        target = work / "problem"
+        shutil.copytree(ROOT / "stubs" / "count_distinct" / "attempt1", target)
+        meta = json.loads((target / "meta.json").read_text(encoding="utf-8"))
+        meta["format"] = {"cases": {"t_token": 0, "n_token": 1, "list_start": 2}}
+        (target / "meta.json").write_text(json.dumps(meta, indent=2) + "\n",
+                                           encoding="utf-8")
+        spec = load_spec(ROOT / "specs" / "count_distinct")
+        report = selfcheck.run_checks(target, spec, work / "run")
+        check = next(c for c in report.checks
+                     if c.name == "meta.json's format binds every official sample")
+        self.assertFalse(check.ok)
+        self.assertIn("sample 1", check.detail)
 
 
 if __name__ == "__main__":

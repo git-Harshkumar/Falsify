@@ -441,11 +441,16 @@ SUITE_4 = [
         "expect": ["error:", "TreeNode*", "Supported:"],
     },
     {
-        "title": "8. several test cases in one input: one method call does not map onto it, and it says so",
+        "title": "8. several test cases in one input: the wrapper reads each case and calls "
+                 "the method once per case",
         "args": ["check", "problems/count_distinct",
                  "--solution", "solutions/count_distinct_class_only.py"],
-        "exit": 2,
-        "expect": ["error:", "several test cases in one file", "main()"],
+        "exit": 0,
+        "expect": ["generated a wrapper around Solution.distinctCounts",
+                   "token 0 = the number of cases",
+                   "one call per case, one answer per line",
+                   "multi_case",
+                   "VERDICT: NO COUNTEREXAMPLE FOUND"],
     },
     {
         "title": "9. a nested vector: rows and columns come from the input, then the cells",
