@@ -51,10 +51,31 @@ class BuildTest(unittest.TestCase):
         text, _ = shapes.build(problem, "max_n")
         self.assertEqual(len(text.split()), problem.n_cap() + 1)
 
-    def test_a_word_array_is_declined_with_the_validators_reason(self):
+    def test_a_word_array_is_built_as_words_when_the_validator_says_so(self):
+        # kth_distinct declares a_i as 1..5 (an index range) and has no samples, so the
+        # builder's first reading of the container is numbers. Its validator wants
+        # lowercase words, and the validator is the arbiter.
         problem = self.problem("kth_distinct")
+        text, _label = shapes.build(problem, "min_n")
+        self.assertTrue(any(not token.lstrip("-").isdigit() for token in text.split()),
+                        "no word in the input it built: %s" % text)
+
+    def test_a_validator_that_refuses_every_reading_is_reported_as_such(self):
+        import json
+        spec = Path(self.tmpdir.name) / "refuser"
+        (spec / "samples").mkdir(parents=True)
+        (spec / "meta.json").write_text(json.dumps({
+            "name": "Refuses everything", "time_limit_ms": 1000,
+            "answer": {"check": "tokens"},
+            "limits": {"n": {"min": 1, "max": 100}, "a_i": {"min": 1, "max": 9}},
+            "format": {"count_token": 0, "list_start": 1}}, indent=2), encoding="utf-8")
+        (spec / "validator.py").write_text(
+            'import sys\nprint("invalid: no", file=sys.stderr)\nraise SystemExit(1)\n',
+            encoding="utf-8")
+        (spec / "gen.py").write_text("print(1)\nprint(1)\n", encoding="utf-8")
+        (spec / "brute.py").write_text("print(1)\n", encoding="utf-8")
         with self.assertRaises(shapes.CannotBuild) as caught:
-            shapes.build(problem, "min_n")
+            shapes.build(Problem(spec, Path(self.tmpdir.name) / "run"), "min_n")
         self.assertIn("validator refused", str(caught.exception))
 
     def test_a_shape_that_is_not_structural_is_left_to_gen_py(self):

@@ -109,15 +109,27 @@ def build(problem, shape, seed=0, n_cap=None):
     if shape not in STRUCTURAL:
         raise CannotBuild("%s is not a structural shape" % shape)
     reasons = []
-    for guess in (None, -1, 0, 1):
-        try:
-            return _build_once(problem, shape, seed, n_cap, guess)
-        except CannotBuild as exc:
-            reasons.append(str(exc))
+    # What the container holds is decided from the samples, and a problem with no samples
+    # says nothing that way: kth_distinct declares a_i as 1..5 (an index range) while its
+    # validator wants lowercase words. The validator is the arbiter, so when it refuses the
+    # first reading, build the same shape the other way and keep it only if it is accepted.
+    detected = _word_kind(problem)
+    for kind in (detected, "int" if detected == "word" else "word"):
+        refused = False
+        for guess in (None, -1, 0, 1):
+            for fill in (None, "anchor"):
+                try:
+                    return _build_once(problem, shape, seed, n_cap, guess, kind, fill)
+                except CannotBuild as exc:
+                    reasons.append(str(exc))
+                    if str(exc).startswith("the validator refused"):
+                        refused = True
+        if not refused:
+            break
     raise CannotBuild(reasons[0] if reasons else "the layout could not express %s" % shape)
 
 
-def _build_once(problem, shape, seed, n_cap, row_guess):
+def _build_once(problem, shape, seed, n_cap, row_guess, kind=None, fill=None):
     try:
         fmt = inputformat.validate(problem.format or {})
     except inputformat.FormatError as exc:
@@ -141,7 +153,8 @@ def _build_once(problem, shape, seed, n_cap, row_guess):
         raise CannotBuild("the declared minimum is %d, so there is no input to build" % size)
 
     lo, hi = _bounds(problem, "a_i", (1, 9))
-    kind = _word_kind(problem)
+    if kind is None:
+        kind = _word_kind(problem)
     tokens = {}
 
     def put(index, value):
@@ -165,19 +178,39 @@ def _build_once(problem, shape, seed, n_cap, row_guess):
         cols = matrix.get("cols")
         if matrix.get("cols_token") is not None:
             cols = _bounds(problem, "m", (2, 2))[1]
-            put(matrix["cols_token"], cols)
         if cols is None:
             raise CannotBuild("the matrix declares neither `cols` nor `cols_token`")
         if matrix.get("rest"):
             rows = size if row_guess is None else max(1, size + row_guess)
         else:
             rows = size
-            if matrix.get("rows_token") is not None:
-                put(matrix["rows_token"], rows)
+        capped = False
         if rows * cols > MAX_TOKENS:
-            raise CannotBuild("the matrix would need %d tokens, more than a structural "
-                              "input should carry" % (rows * cols))
-        cells = _values(shape, rows * cols, lo, hi, kind)
+            # A declared container can be far larger than a structural probe should carry
+            # (row_sums declares 200000 x 200000). Build the largest probe that fits and
+            # say so, instead of refusing: the shape is still the shape.
+            capped = True
+            if matrix.get("cols_token") is not None:
+                rows = max(1, min(rows, int(MAX_TOKENS ** 0.5)))
+                cols = max(1, min(cols, MAX_TOKENS // max(1, rows)))
+            else:
+                rows = max(1, MAX_TOKENS // max(1, cols))
+        if matrix.get("rows_token") is not None:
+            if fmt.get("count_token") == matrix["rows_token"]:
+                # the count token and the row count are one position: write the row count
+                tokens[fmt["count_token"]] = str(rows)
+            else:
+                put(matrix["rows_token"], rows)
+        if matrix.get("cols_token") is not None:
+            put(matrix["cols_token"], cols)
+        if matrix.get("rest") and fill == "anchor" and cols == 2:
+            # An edge list read as a star: the first node in every edge. A generic fill
+            # writes edges that are not a star at all, and the validator says so.
+            cells = []
+            for row in range(rows):
+                cells.extend(("1", str(row + 2)))
+        else:
+            cells = _values(shape, rows * cols, lo, hi, kind)
         for offset, value in enumerate(cells):
             put(matrix["start"] + offset, value)
     second = fmt.get("list")
@@ -205,12 +238,19 @@ def _build_once(problem, shape, seed, n_cap, row_guess):
     valid, why = problem.validate(text)
     if not valid:
         raise CannotBuild("the validator refused the structural input: %s" % why)
+    if matrix and capped:
+        return text, "%dx%d, capped at %d tokens" % (rows, cols, MAX_TOKENS)
     return text, "n=%d" % size
 
 
 # ---------------------------------------------------------------- declared bounds
-def _fill(problem, fmt, size, key, kind):
-    """An input with one declared dimension at `size` and the rest at their minimum."""
+def _fill(problem, fmt, size, key, kind, values_high=False):
+    """An input with one declared dimension at `size` and the rest at their minimum.
+
+    `values_high` writes every value at its declared maximum instead. A statement can
+    forbid the minimum the limits allow - "digits does not contain any leading zeros" with
+    a_i from 0 - and then the minimum is legal on paper and refused in fact.
+    """
     limits = problem.limits or {}
     lo = {}
     for name, entry in limits.items():
@@ -225,8 +265,8 @@ def _fill(problem, fmt, size, key, kind):
             raise CannotBuild("token %d is claimed twice" % index)
         tokens[index] = str(value)
 
-    values = _values("max_n", size, lo.get("a_i", 1),
-                     int((limits.get("a_i") or {}).get("max", 9)), kind)
+    a_hi = int((limits.get("a_i") or {}).get("max", 9))
+    values = _values("max_n", size, a_hi if values_high else lo.get("a_i", 1), a_hi, kind)
 
     count = size if key in ("t", "n") else lo.get("n", 1)
     if "count_token" in fmt:
@@ -240,14 +280,24 @@ def _fill(problem, fmt, size, key, kind):
     if matrix:
         cols = size if key == "m" else (matrix.get("cols") or lo.get("m", 2))
         rows = size if key == "n" else lo.get("n", 1)
+        if matrix.get("rest"):
+            # "n nodes, then n-1 edges": the rows are the edges, one fewer than the nodes
+            rows = max(1, rows - 1)
         if matrix.get("cols_token") is not None:
             put(matrix["cols_token"], cols)
         if matrix.get("rows_token") is not None:
             put(matrix["rows_token"], rows)
         if rows * cols > 400000:
             raise CannotBuild("the matrix would need %d tokens" % (rows * cols))
-        cells = _values("max_n", rows * cols, lo.get("a_i", 1),
-                        int((limits.get("a_i") or {}).get("max", 9)), kind)
+        if matrix.get("rest") and cols == 2:
+            # an edge list read as a star: the first node in every edge, which is the only
+            # reading of "n nodes, then n-1 edges" a degree-checking validator accepts
+            cells = []
+            for row in range(rows):
+                cells.extend(("1", str(row + 2)))
+        else:
+            cells = _values("max_n", rows * cols, lo.get("a_i", 1),
+                            int((limits.get("a_i") or {}).get("max", 9)), kind)
         for offset, value in enumerate(cells):
             put(matrix["start"] + offset, value)
     second = fmt.get("list")
@@ -276,7 +326,11 @@ def bounds_inputs(problem, limit=None):
         fmt = inputformat.validate(problem.format or {})
     except inputformat.FormatError:
         return []
-    kind = _word_kind(problem)
+    detected = _word_kind(problem)
+    # a problem with no samples says nothing about what its container holds, and the
+    # validator is the arbiter: kth_distinct's a_i range reads as numbers, its validator
+    # wants lowercase words
+    kinds = (detected, "int" if detected == "word" else "word")
     out = []
     for key in ("t", "n", "m"):
         entry = (problem.limits or {}).get(key) or {}
@@ -289,17 +343,29 @@ def bounds_inputs(problem, limit=None):
         for size in (high, high - 1):
             if size < 1:
                 continue
-            try:
-                text = _fill(problem, fmt, size, key, kind)
-            except CannotBuild as exc:
-                out.append(("bounds %s=%d" % (key, size), None, str(exc)))
+            label = "bounds %s=%d" % (key, size)
+            # the minimum is legal on paper and sometimes refused in fact (a leading zero
+            # in a number, say), so try the maximum before recording a skip
+            built = None
+            why = ""
+            for kind in kinds:
+                for values_high in (False, True):
+                    try:
+                        text = _fill(problem, fmt, size, key, kind, values_high)
+                    except CannotBuild as exc:
+                        why = str(exc)
+                        continue
+                    valid, why = problem.validate(text)
+                    if valid:
+                        built = text
+                        break
+                    why = "the validator refused it: %s" % why
+                if built is not None:
+                    break
+            if built is None:
+                out.append((label, None, why))
                 continue
-            valid, why = problem.validate(text)
-            if not valid:
-                out.append(("bounds %s=%d" % (key, size), None,
-                            "the validator refused it: %s" % why))
-                continue
-            out.append(("bounds %s=%d" % (key, size), text, ""))
+            out.append((label, built, ""))
             break
     # one just past the size the brute force is capped at: a solution tuned to the cap
     # is wrong the moment the input steps over it, and the brute can still answer there
@@ -308,13 +374,19 @@ def bounds_inputs(problem, limit=None):
     except Exception:                                  # noqa: BLE001 - no cap, no probe
         probe = 0
     if probe > 1 and probe <= int((problem.limits or {}).get("n", {}).get("max", 0) or 0):
-        try:
-            text = _fill(problem, fmt, probe, "n", kind)
-        except CannotBuild as exc:
-            out.append(("bounds n=%d (past the oracle cap)" % probe, None, str(exc)))
-        else:
+        label = "bounds n=%d (past the oracle cap)" % probe
+        built = None
+        why = ""
+        for kind in kinds:
+            try:
+                text = _fill(problem, fmt, probe, "n", kind)
+            except CannotBuild as exc:
+                why = str(exc)
+                continue
             valid, why = problem.validate(text)
-            out.append(("bounds n=%d (past the oracle cap)" % probe,
-                        text if valid else None,
-                        "" if valid else "the validator refused it: %s" % why))
+            if valid:
+                built = text
+                break
+            why = "the validator refused it: %s" % why
+        out.append((label, built, "" if built else why))
     return out[:limit] if limit else out

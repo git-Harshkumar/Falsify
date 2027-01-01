@@ -53,7 +53,14 @@ class BoundsInputTest(unittest.TestCase):
         problem = Problem(ROOT / "problems" / "row_sums", run_dir)
         result = run_check(problem, solution, CheckOptions(max_tests=10, timing=False))
         self.assertEqual(result.verdict, "fail", result.detail.get("bounds"))
-        self.assertGreater(result.detail["bounds"]["tried"], 0)
+        # Two routes convict this cheat and either is a pass: a declared-bound input, or the
+        # capped structural probe, which is itself built at the widest size that fits and is
+        # what finds it first now that row_sums can express that shape.
+        counterexample = result.detail.get("counterexample") or ""
+        wide = any(len(line.split()) > 10 for line in counterexample.splitlines())
+        self.assertTrue(result.detail["bounds"]["tried"] > 0 or wide,
+                        "neither a declared-bound input nor a wide probe was used: %s"
+                        % result.detail.get("bounds"))
 
 
 if __name__ == "__main__":

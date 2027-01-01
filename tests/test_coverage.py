@@ -6,6 +6,7 @@ be built. A pass over a suite that never reached n = 100000 is a narrower claim 
 looks, and the verdict is where the user reads it.
 """
 
+import json
 import shutil
 import sys
 import tempfile
@@ -60,16 +61,33 @@ class CoverageLineTest(unittest.TestCase):
 
 
 class RealProblemCoverageTest(unittest.TestCase):
-    def test_star_graph_reports_that_no_declared_size_could_be_built(self):
+    def test_a_problem_whose_bounds_cannot_be_built_says_so_in_the_verdict(self):
+        # A layout the validator will never accept, whatever the builder writes: the case
+        # this line exists for. star_graph used to be it and now builds, so the test carries
+        # its own problem rather than pinning a bundled one that keeps getting better.
         tmp = Path(tempfile.mkdtemp(prefix="coverage-"))
         self.addCleanup(shutil.rmtree, str(tmp), True)
-        problem = Problem(ROOT / "problems" / "star_graph", tmp)
-        built = [(label, text) for label, text, _why in shapes.bounds_inputs(problem)
-                 if text]
-        self.assertEqual(built, [], "star_graph now builds a declared-bound input; "
-                                    "the coverage example this test pins is gone")
+        spec = tmp / "refuser"
+        (spec / "samples").mkdir(parents=True)
+        (spec / "meta.json").write_text(json.dumps({
+            "name": "Refuses everything", "time_limit_ms": 1000,
+            "answer": {"check": "tokens"},
+            "limits": {"n": {"min": 1, "max": 100000}, "a_i": {"min": 1, "max": 9}},
+            "format": {"count_token": 0, "list_start": 1}}, indent=2), encoding="utf-8")
+        (spec / "validator.py").write_text(
+            'import sys\nprint("invalid: no", file=sys.stderr)\nraise SystemExit(1)\n',
+            encoding="utf-8")
+        (spec / "gen.py").write_text(
+            'import argparse\nap = argparse.ArgumentParser()\n'
+            'ap.add_argument("--shape", required=True)\n'
+            'ap.add_argument("--seed", type=int, default=0)\n'
+            'ap.add_argument("--n-cap", type=int, default=100)\n'
+            'ap.parse_args()\nprint(1)\nprint(1)\n', encoding="utf-8")
+        (spec / "brute.py").write_text("print(1)\n", encoding="utf-8")
+        problem = Problem(spec, tmp / "run")
         skipped = [(label, why) for label, text, why in shapes.bounds_inputs(problem)
                    if not text]
+        self.assertTrue(skipped, "the refusing problem built a bounds input")
         text = report.pass_block(SearchResult(bounds_skipped=skipped), 19)
         self.assertIn("none could be built", text)
         self.assertIn("bounds n=100000", text)
