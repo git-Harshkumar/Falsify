@@ -374,4 +374,14 @@ def _check_meta(meta):
         out["format"] = inputformat.validate(meta["format"])
     except inputformat.FormatError as exc:
         raise AssetError("meta.format cannot be used: %s" % exc)
+    if "cases" in out["format"]:
+        # The builders can write a multi-case layout and the validator can check it, but the
+        # wrapper that fills a pasted method's parameters does not bind one yet. A suite this
+        # tool cannot bind a `class Solution` to is refused by name, not kept and discovered
+        # later when someone pastes one.
+        raise AssetError(
+            "meta.format declares a multi-case layout (`cases`). This tool can build and "
+            "check one, but it cannot yet fill a pasted method's parameters from it, so a "
+            "`class Solution` submission for this problem would be refused. Declare a "
+            "single-container layout instead.")
     return out

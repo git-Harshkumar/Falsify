@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from judgekit import shapes                        # noqa: E402
+from judgekit import contract, inputformat, shapes    # noqa: E402
 from judgekit.problem import Problem               # noqa: E402
 
 PLUS_ONE_META = {
@@ -228,3 +228,74 @@ print(total)
         self.assertEqual((result.detail.get("found_by") or {}).get("shape"), "bounds",
                          "convicted, but not by a declared-bound input: %s"
                          % (result.detail.get("found_by"),))
+
+
+class MultiCaseLayoutTest(unittest.TestCase):
+    """count_distinct's input: t, then for each case its own size and values.
+
+    No static token map can say that, so `cases` says it: n_token and list_start are offsets
+    from the start of a case, because a case's position depends on the sizes before it.
+    """
+
+    CASES = {"cases": {"t_token": 0, "n_token": 0, "list_start": 1}}
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="multi-case-"))
+        self.addCleanup(shutil.rmtree, str(self.tmp), True)
+
+    def test_the_layout_is_accepted_and_described(self):
+        layout = inputformat.validate(self.CASES)
+        self.assertEqual(layout["cases"]["list_start"], 1)
+        self.assertIn("number of cases", inputformat.describe(self.CASES))
+
+    def test_a_case_must_read_its_size_before_its_values(self):
+        with self.assertRaises(inputformat.FormatError) as caught:
+            inputformat.validate({"cases": {"t_token": 0, "n_token": 1, "list_start": 1}})
+        self.assertIn("list_start", str(caught.exception))
+
+    def test_it_cannot_be_declared_alongside_another_layout(self):
+        with self.assertRaises(inputformat.FormatError) as caught:
+            inputformat.validate({"count_token": 0, "list_start": 1,
+                                  "cases": {"t_token": 0, "n_token": 0, "list_start": 1}})
+        self.assertIn("cases", str(caught.exception))
+
+    def test_consumes_walks_every_case(self):
+        ok, why = inputformat.consumes(self.CASES, "2 5 1 2 3 4 5 3 5 5 5")
+        self.assertTrue(ok, why)
+        ok, why = inputformat.consumes(self.CASES, "2 5 1 2 3 4 5")
+        self.assertFalse(ok)
+        self.assertIn("case 2", why)
+        ok, why = inputformat.consumes(self.CASES, "1 2 1 2 9 9")
+        self.assertFalse(ok)
+        self.assertIn("after the last", why)
+
+    def test_count_distinct_builds_every_shape_and_its_declared_bounds(self):
+        problem = _problem("count_distinct", self.tmp / "count_distinct")
+        self.assertIn("cases", problem.format, "count_distinct's meta lost its cases layout")
+        for shape in shapes.STRUCTURAL:
+            try:
+                text, label = shapes.build(problem, shape)
+            except shapes.CannotBuild as exc:
+                self.fail("%s: %s" % (shape, exc))
+            valid, why = problem.validate(text)
+            self.assertTrue(valid, "%s: %s\n%s" % (shape, why, text[:200]))
+            self.assertTrue(label)
+        built = [(label, text) for label, text, _why in shapes.bounds_inputs(problem)
+                 if text]
+        self.assertTrue(built, "count_distinct builds nothing at its declared bounds")
+        for label, text in built:
+            valid, why = problem.validate(text)
+            self.assertTrue(valid, "%s: %s" % (label, why))
+
+    def test_a_generated_reply_cannot_declare_cases_yet(self):
+        # The builders can write a multi-case layout; the wrapper that fills a pasted
+        # method's parameters cannot bind one, so the contract refuses it by name rather
+        # than keeping a suite it cannot run a `class Solution` against.
+        meta = {"name": "multi", "limits": {"t": {"min": 1, "max": 10},
+                                           "n": {"min": 1, "max": 10}},
+                "format": {"cases": {"t_token": 0, "n_token": 0, "list_start": 1}}}
+        text = json.dumps({"meta": meta, "gen_py": "print(1)\n",
+                           "validator_py": "print(1)\n", "brute_py": "print(1)\n"})
+        with self.assertRaises(contract.AssetError) as caught:
+            contract.parse_reply(text)
+        self.assertIn("multi-case", str(caught.exception))

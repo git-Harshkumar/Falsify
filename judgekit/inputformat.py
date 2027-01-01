@@ -30,6 +30,11 @@ The layouts
         a count that is not the row count (n nodes and n-1 edges, say), then rows of a
         fixed width running to the end of the input.
 
+    {"cases": {"t_token": 0, "n_token": 0, "list_start": 1}}
+        t cases, and then, for each case: its own size, then that many values. `n_token`
+        and `list_start` are offsets from the start of a case, because a case's position
+        depends on the sizes of the cases before it.
+
 A layout is only usable if it consumes every token of every official sample exactly
 once and ends on the last one. That is what `consumes` answers, and it is the same
 arithmetic the generated wrapper does at run time, which is why it is here and not
@@ -48,7 +53,8 @@ class FormatError(ValueError):
 
 LIST_KEYS = ("count_token", "list_start", "scalar_tokens")
 MATRIX_KEYS = ("rows_token", "cols_token", "cols", "rest", "start")
-KNOWN_KEYS = LIST_KEYS + ("matrix", "list")
+CASES_KEYS = ("t_token", "n_token", "list_start")
+KNOWN_KEYS = LIST_KEYS + ("matrix", "list", "cases")
 
 EXAMPLES = (
     '{"count_token": 0, "list_start": 1}',
@@ -57,6 +63,7 @@ EXAMPLES = (
     '{"matrix": {"rows_token": 0, "cols_token": 1, "start": 2}}',
     '{"matrix": {"rows_token": 0, "cols": 2, "start": 1}}',
     '{"matrix": {"rest": true, "cols": 2, "start": 1}}',
+    '{"cases": {"t_token": 0, "n_token": 0, "list_start": 1}}',
 )
 
 
@@ -115,6 +122,8 @@ def validate(fmt):
                               % out["scalar_tokens"])
     if "matrix" in fmt:
         out["matrix"] = _matrix(fmt["matrix"])
+    if "cases" in fmt:
+        out["cases"] = _cases(fmt["cases"])
     if "list" in fmt:
         # a second container, for a signature that takes two: a matrix and a flat list,
         # say. Without it the two could not both be filled and the reply was refused.
@@ -131,6 +140,39 @@ def validate(fmt):
     if "list_start" in out and "matrix" in out:
         raise FormatError("meta.format declares a flat list (`list_start`) and a `matrix` "
                           "at once; one parameter is filled from one of them")
+    if "cases" in out:
+        clash = [key for key in ("count_token", "list_start", "scalar_tokens", "matrix",
+                                 "list") if key in out]
+        if clash:
+            raise FormatError("meta.format declares `cases` and %s at once; a multi-case "
+                              "layout describes the whole input, not one container in it"
+                              % ", ".join(clash))
+    return out
+
+
+def _cases(raw):
+    """The multi-case layout: t, then each case's own size and values."""
+    if not isinstance(raw, dict):
+        raise FormatError("meta.format.cases must be an object with %s"
+                          % ", ".join(CASES_KEYS))
+    unknown = sorted(set(raw) - set(CASES_KEYS))
+    if unknown:
+        raise FormatError("meta.format.cases has %s; the keys it reads are %s"
+                          % (", ".join(unknown), ", ".join(CASES_KEYS)))
+    missing = [key for key in CASES_KEYS if key not in raw]
+    if missing:
+        raise FormatError("meta.format.cases is missing %s" % ", ".join(missing))
+    out = {}
+    for key in CASES_KEYS:
+        value = _as_int(raw[key], "meta.format.cases.%s" % key)
+        if value < 0:
+            raise FormatError("meta.format.cases.%s is %d; positions start at 0"
+                              % (key, value))
+        out[key] = value
+    if out["list_start"] <= out["n_token"]:
+        raise FormatError("meta.format.cases.list_start (%d) must come after n_token (%d), "
+                          "so a case reads its size before its values"
+                          % (out["list_start"], out["n_token"]))
     return out
 
 
@@ -279,6 +321,33 @@ def consumes(fmt, text):
                                  % (rows, cols, start, end + 1, total))
                 for index in range(start, end + 1):
                     used.setdefault(index, "a value")
+        if "cases" in fmt:
+            cases = fmt["cases"]
+            count = number(cases["t_token"], "the number of cases")
+            grab(cases["t_token"], "the number of cases")
+            if count < 1:
+                raise _Short("the number of cases at token %d is %d"
+                             % (cases["t_token"], count))
+            pos = cases["t_token"] + 1
+            for case in range(1, count + 1):
+                size_at = pos + cases["n_token"]
+                size = number(size_at, "the size of case %d" % case)
+                grab(size_at, "the size of case %d" % case)
+                if size < 0:
+                    raise _Short("case %d says %d value(s)" % (case, size))
+                first = pos + cases["list_start"]
+                if first + size > total:
+                    raise _Short("case %d says %d value(s) from token %d, so the input needs "
+                                 "%d token(s) and has %d"
+                                 % (case, size, first, first + size, total))
+                for index in range(first, first + size):
+                    used.setdefault(index, "a value")
+                pos = first + size
+            if pos != total:
+                raise _Short("%d token(s) after the last of the %d case(s): %s"
+                             % (total - pos, count, " ".join(tokens[pos:pos + 4])))
+            start = 0 if start is None else min(start, 0)
+            end = total - 1 if end is None else max(end, total - 1)
         if "list" in fmt:
             second = fmt["list"]
             second_count = number(second["count_token"], "the second count")
@@ -321,6 +390,10 @@ def describe(fmt):
     except FormatError as exc:
         return str(exc)
     parts = []
+    if "cases" in fmt:
+        cases = fmt["cases"]
+        return ("token %d = the number of cases; each case: its size, then that many values"
+                % cases["t_token"])
     if "count_token" in fmt:
         parts.append("token %d = the count" % fmt["count_token"])
     for index in fmt.get("scalar_tokens", ()):

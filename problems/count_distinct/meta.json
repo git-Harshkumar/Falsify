@@ -4,11 +4,28 @@
   "time_limit_ms": 2000,
   "oracle_time_limit_ms": 8000,
   "oracle_max_n": 400,
-  "answer": {"check": "tokens"},
-  "limits": {
-    "t": {"min": 1, "max": 10000},
-    "n": {"min": 1, "max": 200000},
-    "a_i": {"min": 1, "max": 1000000000}
+  "answer": {
+    "check": "tokens"
   },
-  "format": {"count_token": 0}
+  "limits": {
+    "t": {
+      "min": 1,
+      "max": 10000
+    },
+    "n": {
+      "min": 1,
+      "max": 200000
+    },
+    "a_i": {
+      "min": 1,
+      "max": 1000000000
+    }
+  },
+  "format": {
+    "cases": {
+      "t_token": 0,
+      "n_token": 0,
+      "list_start": 1
+    }
+  }
 }

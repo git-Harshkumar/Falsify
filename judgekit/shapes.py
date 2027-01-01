@@ -155,6 +155,8 @@ def _build_once(problem, shape, seed, n_cap, row_guess, kind=None, fill=None):
     lo, hi = _bounds(problem, "a_i", (1, 9))
     if kind is None:
         kind = _word_kind(problem)
+    if "cases" in fmt:
+        return _build_cases(problem, shape, fmt, size, lo, hi, kind)
     tokens = {}
 
     def put(index, value):
@@ -244,6 +246,43 @@ def _build_once(problem, shape, seed, n_cap, row_guess, kind=None, fill=None):
 
 
 # ---------------------------------------------------------------- declared bounds
+def _build_cases(problem, shape, fmt, size, lo, hi, kind):
+    """t cases, each with its own size: the multi-case layout.
+
+    A case's position depends on the sizes of the cases before it, so this cannot be a
+    static token map and is written here instead.
+    """
+    cases = fmt["cases"]
+    t_lo, t_hi = _bounds(problem, "t", (1, 1))
+    per_case = 1 + max(1, size)
+    if shape == "max_n":
+        room = max(1, MAX_TOKENS // per_case)
+        count = min(t_hi, max(t_lo, room))
+    else:
+        count = max(1, t_lo)
+    tokens = {cases["t_token"]: str(count)}
+    pos = cases["t_token"] + 1
+    values = _values(shape, size, lo, hi, kind)
+    for _case in range(count):
+        tokens[pos + cases["n_token"]] = str(size)
+        for offset in range(size):
+            tokens[pos + cases["list_start"] + offset] = str(values[offset])
+        pos += cases["list_start"] + size
+    total = max(tokens) + 1
+    missing = [index for index in range(total) if index not in tokens]
+    if missing:
+        raise CannotBuild("the layout leaves token(s) %s unclaimed, so this input would "
+                          "not be whole" % ", ".join(str(i) for i in missing[:4]))
+    text = " ".join(str(tokens[index]) for index in range(total)) + "\n"
+    ok, why = inputformat.consumes(fmt, text)
+    if not ok:
+        raise CannotBuild("the layout does not bind the input it built: %s" % why)
+    valid, why = problem.validate(text)
+    if not valid:
+        raise CannotBuild("the validator refused the structural input: %s" % why)
+    return text, "%d case(s) of n=%d" % (count, size)
+
+
 def _fill(problem, fmt, size, key, kind, values_high=False):
     """An input with one declared dimension at `size` and the rest at their minimum.
 
@@ -266,6 +305,9 @@ def _fill(problem, fmt, size, key, kind, values_high=False):
         tokens[index] = str(value)
 
     a_hi = int((limits.get("a_i") or {}).get("max", 9))
+    if "cases" in fmt:
+        return _fill_cases(problem, fmt, size, key, kind, values_high, lo)
+
     values = _values("max_n", size, a_hi if values_high else lo.get("a_i", 1), a_hi, kind)
 
     count = size if key in ("t", "n") else lo.get("n", 1)
@@ -337,6 +379,33 @@ def _scalar_value(problem, values, count, size, key):
         lo_k, hi_k = -10 ** 18, 10 ** 18
     target = first + second
     return max(lo_k, min(hi_k, target))
+
+
+def _fill_cases(problem, fmt, size, key, kind, values_high, lo):
+    """A declared-bound input for a multi-case layout: t cases, each with its own size."""
+    cases = fmt["cases"]
+    count = size if key == "t" else int(lo.get("t", 1))
+    per_case = size if key == "n" else int(lo.get("n", 1))
+    limits = problem.limits or {}
+    a_hi = int((limits.get("a_i") or {}).get("max", 9))
+    values = _values("max_n", per_case,
+                     a_hi if values_high else int(lo.get("a_i", 1)), a_hi, kind)
+    span = cases["list_start"] + per_case
+    if count * span > 400000:
+        raise CannotBuild("the cases would need %d tokens" % (count * span))
+    tokens = {cases["t_token"]: str(count)}
+    pos = cases["t_token"] + 1
+    for _case in range(count):
+        tokens[pos + cases["n_token"]] = str(per_case)
+        for offset in range(per_case):
+            tokens[pos + cases["list_start"] + offset] = str(values[offset])
+        pos += span
+    total = max(tokens) + 1
+    missing = [index for index in range(total) if index not in tokens]
+    if missing:
+        raise CannotBuild("the layout leaves token(s) %s unclaimed"
+                          % ", ".join(str(i) for i in missing[:4]))
+    return " ".join(str(tokens[index]) for index in range(total)) + "\n"
 
 
 def bounds_inputs(problem, limit=None):
