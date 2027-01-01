@@ -167,3 +167,64 @@ class DeclaredBoundsGapTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class PairSumBoundsTest(unittest.TestCase):
+    """The declared-bound input for pair_sum used to answer itself.
+
+    Every value sat at the declared minimum (-2e9) and k was the size (200000), so no pair
+    could sum to k, the true answer was 0, and any solution that prints 0 passed the input
+    that existed to convict it. The scalar now comes from two of the values actually
+    written, so the input has an answer worth computing.
+    """
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="pair-bounds-"))
+        self.addCleanup(shutil.rmtree, str(self.tmp), True)
+        self.problem = Problem(ROOT / "problems" / "pair_sum", self.tmp / "run")
+
+    def test_the_bound_input_has_a_nonzero_answer(self):
+        import subprocess
+        small = [(label, text) for label, text, _why in shapes.bounds_inputs(self.problem)
+                 if text and len(text.split()) < 5000]
+        self.assertTrue(small, "no bounds input small enough to check with the oracle")
+        for label, text in small:
+            tokens = text.split()
+            n, k = int(tokens[0]), int(tokens[1])
+            values = [int(t) for t in tokens[2:2 + n]]
+            answer = subprocess.run([sys.executable, str(ROOT / "problems" / "pair_sum"
+                                                         / "brute.py")],
+                                    input=text, capture_output=True, text=True, timeout=60)
+            self.assertEqual(answer.returncode, 0, answer.stderr)
+            self.assertNotEqual(answer.stdout.strip(), "0",
+                                "%s has a trivially zero answer (k=%d, first values %s)"
+                                % (label, k, values[:3]))
+            self.assertEqual(k, values[0] + values[1],
+                             "%s: k is not taken from the values it is compared against"
+                             % label)
+
+    def test_a_solution_wrong_only_past_the_generator_sizes_is_convicted(self):
+        # Correct for everything gen.py samples (it samples up to the oracle cap) and wrong
+        # one size above it. Before the scalar fix this problem PASSED: the declared-bound
+        # input's answer was 0, so printing 0 was right for the wrong reason.
+        from judgekit.engine import CheckOptions, run_check
+        solution = self.tmp / "cheat.py"
+        solution.write_text('''import sys
+
+t = sys.stdin.read().split()
+n = int(t[0]); k = int(t[1]); a = [int(x) for x in t[2:2 + n]]
+if n >= 400:
+    print(0)
+    raise SystemExit
+seen = {}
+total = 0
+for v in a:
+    total += seen.get(k - v, 0)
+    seen[v] = seen.get(v, 0) + 1
+print(total)
+''', encoding="utf-8")
+        result = run_check(self.problem, solution, CheckOptions(max_tests=20, timing=False))
+        self.assertEqual(result.verdict, "fail", "the cheat passed the whole suite")
+        self.assertEqual((result.detail.get("found_by") or {}).get("shape"), "bounds",
+                         "convicted, but not by a declared-bound input: %s"
+                         % (result.detail.get("found_by"),))

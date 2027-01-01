@@ -306,13 +306,37 @@ def _fill(problem, fmt, size, key, kind, values_high=False):
         for offset in range(count):
             put(second["start"] + offset, values[offset])
     for index in fmt.get("scalar_tokens", ()):
-        put(index, size if key == "n" else lo.get("n", 1))
+        # The declared minimum for a scalar is legal and often trivial: with every value at
+        # -2e9 and k at 200000, no pair can sum to k, the true answer is 0, and a solution
+        # that always prints 0 passes the input that was meant to convict it. Where the
+        # values are integers, take the scalar from two of the values actually written.
+        put(index, _scalar_value(problem, values, count, size, key))
     if not tokens:
         raise CannotBuild("the layout fills no token")
     total = max(tokens) + 1
     if any(index not in tokens for index in range(total)):
         raise CannotBuild("the layout leaves a token unclaimed")
     return " ".join(tokens[index] for index in range(total)) + "\n"
+
+
+def _scalar_value(problem, values, count, size, key):
+    """A scalar that makes the input worth running, inside its own declared bounds."""
+    fallback = size if key == "n" else 1
+    limits = problem.limits or {}
+    if not values or count < 2:
+        return fallback
+    try:
+        first, second = int(values[0]), int(values[1])
+    except (TypeError, ValueError):
+        return fallback
+    entry = limits.get("k") or {}
+    try:
+        lo_k = int(entry.get("min", -10 ** 18))
+        hi_k = int(entry.get("max", 10 ** 18))
+    except (TypeError, ValueError):
+        lo_k, hi_k = -10 ** 18, 10 ** 18
+    target = first + second
+    return max(lo_k, min(hi_k, target))
 
 
 def bounds_inputs(problem, limit=None):
