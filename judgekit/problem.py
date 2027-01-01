@@ -135,9 +135,14 @@ class Problem:
             return False, lines[-1] if lines else "validator rejected the input"
         return True, ""
 
+    # The oracle is the reference, not the candidate: it is allowed the room a large answer
+    # needs. row_sums at its declared maximum prints 200000 numbers, and a 1 MiB cap made the
+    # oracle itself fail there, which loses the declared-bound input rather than judging it.
+    ORACLE_OUTPUT_LIMIT = 16 << 20
+
     def oracle(self, text):
         return self._run_script("brute", text, self.oracle_time_limit_ms,
-                                output_limit=1 << 20)
+                                output_limit=self.ORACLE_OUTPUT_LIMIT)
 
     def explain(self, payload):
         if not (self.dir / "explain.py").is_file():

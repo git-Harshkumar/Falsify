@@ -16,7 +16,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from . import symmetry
-from .runner import run_command
+from .runner import DEFAULT_OUTPUT_LIMIT, run_command
 
 
 @dataclass
@@ -202,8 +202,13 @@ def judge_one(problem, solution_cmd, text, time_limit_ms, tag, wrap=None):
     if oracle.status != "ok":
         return {"status": "error",
                 "reason": "the brute-force oracle failed on this input (%s)" % oracle.status}
+    # The cap is here to stop a program that floods stdout, not to accuse one that prints a
+    # legitimate answer. A declared-bound input can have a large expected answer (row_sums
+    # at n = 200000 prints 200000 numbers, about 3 MB), so the cap follows the answer the
+    # oracle already produced: four times it, plus slack, and never less than the default.
+    limit = max(DEFAULT_OUTPUT_LIMIT, 4 * len(oracle.stdout.encode("utf-8")) + (64 << 10))
     run = run_command(solution_cmd, text, time_limit_ms, problem.workdir / tag,
-                      wrap=wrap)
+                      wrap=wrap, output_limit=limit)
     if run.status == "timeout":
         return {"status": "fail", "kind": "timeout", "expected": oracle.stdout,
                 "got": "", "reason": "no output within %d ms" % time_limit_ms}
